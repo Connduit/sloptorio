@@ -25,7 +25,12 @@ public static class ItemCatalog
         [ItemType.RocketPart] = new(ItemType.RocketPart, "Rocket part", new Color("#d8dce0")),
         [ItemType.Water] = new(ItemType.Water, "Water", new Color("#4b9bc5")),
         [ItemType.Oil] = new(ItemType.Oil, "Oil", new Color("#3b3030")),
-        [ItemType.Plastic] = new(ItemType.Plastic, "Plastic", new Color("#e5e1d1"))
+        [ItemType.Plastic] = new(ItemType.Plastic, "Plastic", new Color("#e5e1d1")),
+        [ItemType.Wood] = new(ItemType.Wood, "Wood", new Color("#9b7048")),
+        [ItemType.Engine] = new(ItemType.Engine, "Engine", new Color("#71828b")),
+        [ItemType.Battery] = new(ItemType.Battery, "Battery", new Color("#65a6a0")),
+        [ItemType.ProcessingUnit] = new(ItemType.ProcessingUnit, "Processing unit", new Color("#397e78")),
+        [ItemType.Ammo] = new(ItemType.Ammo, "Turret ammunition", new Color("#d4a64f"))
     };
 
     public static ItemDefinition Get(ItemType type) => Definitions.TryGetValue(type, out var definition)

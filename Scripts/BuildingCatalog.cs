@@ -6,7 +6,8 @@ namespace Foundry;
 /// <summary>Data-driven metadata shared by placement, UI and rendering. </summary>
 public sealed record BuildingDefinition(
     BuildingType Type, string DisplayName, Color Color, bool RequiresOre = false,
-    bool RequiresWater = false, int RequiredResearchTier = 0, int IronPlateCost = 0, int StoneCost = 0, int GearCost = 0, int CoalCost = 0);
+    bool RequiresWater = false, int RequiredResearchTier = 0, int IronPlateCost = 0, int StoneCost = 0, int GearCost = 0, int CoalCost = 0,
+    bool BlocksMovement = false);
 
 public static class BuildingCatalog
 {
@@ -27,15 +28,18 @@ public static class BuildingCatalog
         [BuildingType.Pump] = new(BuildingType.Pump, "Pump", new Color("#367d9c"), RequiresWater: true, IronPlateCost: 4),
         [BuildingType.Pipe] = new(BuildingType.Pipe, "Pipe", new Color("#89999e"), IronPlateCost: 1),
         [BuildingType.ChemicalPlant] = new(BuildingType.ChemicalPlant, "Chemical Plant", new Color("#4d8a75"), RequiredResearchTier: 2, IronPlateCost: 12, GearCost: 4),
-        [BuildingType.Turret] = new(BuildingType.Turret, "Turret", new Color("#8b5549"), IronPlateCost: 8, GearCost: 2),
-        [BuildingType.Radar] = new(BuildingType.Radar, "Radar", new Color("#879b55"), IronPlateCost: 5),
-        [BuildingType.TrainStation] = new(BuildingType.TrainStation, "Train Station", new Color("#777777"), IronPlateCost: 20, GearCost: 5),
+        [BuildingType.Turret] = new(BuildingType.Turret, "Turret", new Color("#8b5549"), RequiredResearchTier: 3, IronPlateCost: 8, GearCost: 2),
+        [BuildingType.Radar] = new(BuildingType.Radar, "Radar", new Color("#879b55"), RequiredResearchTier: 3, IronPlateCost: 5),
+        [BuildingType.TrainStation] = new(BuildingType.TrainStation, "Train Station", new Color("#777777"), RequiredResearchTier: 3, IronPlateCost: 20, GearCost: 5),
         [BuildingType.RocketSilo] = new(BuildingType.RocketSilo, "Rocket Silo", new Color("#9b6d48"), RequiredResearchTier: 4, IronPlateCost: 50, GearCost: 20),
         [BuildingType.Storage] = new(BuildingType.Storage, "Storage", new Color("#9a805b"), IronPlateCost: 4),
         [BuildingType.FluidTank] = new(BuildingType.FluidTank, "Fluid Tank", new Color("#4e8999"), IronPlateCost: 8, StoneCost: 4),
         [BuildingType.OilRefinery] = new(BuildingType.OilRefinery, "Oil Refinery", new Color("#8a6b4d"), RequiredResearchTier: 2, IronPlateCost: 18, GearCost: 6),
         [BuildingType.FastBelt] = new(BuildingType.FastBelt, "Fast Belt", new Color("#b28b45"), RequiredResearchTier: 2, IronPlateCost: 2, GearCost: 1),
-        [BuildingType.FilterInserter] = new(BuildingType.FilterInserter, "Filter Inserter", new Color("#b28a42"), RequiredResearchTier: 1, IronPlateCost: 3, GearCost: 1)
+        [BuildingType.FilterInserter] = new(BuildingType.FilterInserter, "Filter Inserter", new Color("#b28a42"), RequiredResearchTier: 1, IronPlateCost: 3, GearCost: 1),
+        [BuildingType.Rail] = new(BuildingType.Rail, "Rail", new Color("#59636a"), RequiredResearchTier: 3, IronPlateCost: 2, StoneCost: 1),
+        [BuildingType.Wall] = new(BuildingType.Wall, "Wall", new Color("#777d80"), RequiredResearchTier: 3, StoneCost: 4, BlocksMovement: true),
+        [BuildingType.AdvancedAssembler] = new(BuildingType.AdvancedAssembler, "Advanced assembler", new Color("#477f86"), RequiredResearchTier: 3, IronPlateCost: 16, GearCost: 8)
     };
 
     public static BuildingDefinition Get(BuildingType type) => Definitions[type];

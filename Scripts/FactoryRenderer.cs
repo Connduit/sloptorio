@@ -26,6 +26,28 @@ public partial class FactoryRenderer : Node2D
     public override void _Draw()
     {
         if (_simulation is null) return;
+        // Show each placed miner's full 5x5 mining footprint.
+        foreach (var miner in _simulation.Buildings.Values)
+            if (miner.Type == BuildingType.Miner)
+                DrawMiningArea(new Vector2I(miner.X, miner.Y), false);
+
+        foreach (var enemy in _simulation.Enemies)
+        {
+            Vector2 enemyPos = new(enemy.X, enemy.Y);
+            DrawCircle(enemyPos, 11, new Color("#a8463e"));
+            DrawCircle(enemyPos + new Vector2(-4, -2), 2, new Color("#f2d7a0"));
+            DrawCircle(enemyPos + new Vector2(4, -2), 2, new Color("#f2d7a0"));
+            DrawRect(new Rect2(enemyPos + new Vector2(-10, -17), new Vector2(20, 3)), new Color("#302528"));
+            DrawRect(new Rect2(enemyPos + new Vector2(-10, -17), new Vector2(20 * Mathf.Clamp(enemy.Health / 50f, 0, 1), 3)), new Color("#d96b58"));
+        }
+        if (_simulation.Train.Active)
+        {
+            Vector2 trainPos = new(_simulation.Train.X * WorldRenderer.TileSize, _simulation.Train.Y * WorldRenderer.TileSize);
+            DrawRect(new Rect2(trainPos + new Vector2(3, 5), new Vector2(26, 22)), new Color("#29353b"));
+            DrawRect(new Rect2(trainPos + new Vector2(6, 8), new Vector2(20, 16)), new Color("#d0a34f"));
+            DrawCircle(trainPos + new Vector2(8, 27), 3, new Color("#1b2024"));
+            DrawCircle(trainPos + new Vector2(24, 27), 3, new Color("#1b2024"));
+        }
         foreach (var drop in _simulation.DroppedItems)
         {
             Vector2 p = new(drop.Key.X * WorldRenderer.TileSize, drop.Key.Y * WorldRenderer.TileSize);
@@ -41,7 +63,12 @@ public partial class FactoryRenderer : Node2D
         {
             Vector2 p = new(b.X * WorldRenderer.TileSize, b.Y * WorldRenderer.TileSize);
             DrawBuilding(p, b);
-            if (b.Type == BuildingType.Storage)
+            if (b.Health < 100)
+            {
+                DrawRect(new Rect2(p + new Vector2(4, 1), new Vector2(24, 3)), new Color("#302528"));
+                DrawRect(new Rect2(p + new Vector2(4, 1), new Vector2(24 * Mathf.Clamp(b.Health / 100f, 0, 1), 3)), new Color("#d96b58"));
+            }
+            if (b.Type == BuildingType.Storage || b.Type == BuildingType.TrainStation)
                 DrawString(ThemeDB.FallbackFont, p + new Vector2(5, 25), $"{b.StoredItems.Values.Sum()}", HorizontalAlignment.Left, -1, 9, Colors.White);
             if (b.Type == BuildingType.Pipe || b.Type == BuildingType.Pump || b.Type == BuildingType.FluidTank || b.Type == BuildingType.OilRefinery || b.Type == BuildingType.ChemicalPlant)
             {
@@ -61,13 +88,50 @@ public partial class FactoryRenderer : Node2D
             if ((b.Type == BuildingType.Belt || b.Type == BuildingType.FastBelt || b.Type == BuildingType.Splitter || b.Type == BuildingType.UndergroundBelt) && b.BeltItem != ItemType.None)
                 DrawRect(new Rect2(p + new Vector2(10 + (float)b.BeltProgress * 8, 10), new Vector2(10, 10)), ItemColor(b.BeltItem));
             if (b.Output > 0) DrawCircle(p + new Vector2(25, 7), 4, ItemColor(b.OutputItem));
+            if (b.Type == BuildingType.Miner)
+            {
+                // Small fuel meter and count make the burner's state readable.
+                float fuelFill = Math.Clamp(b.Fuel / (float)GameConfig.MachineInventoryCapacity, 0f, 1f);
+                DrawRect(new Rect2(p + new Vector2(5, 26), new Vector2(22, 3)), new Color("#20282a"));
+                if (fuelFill > 0) DrawRect(new Rect2(p + new Vector2(5, 26), new Vector2(22 * fuelFill, 3)), new Color("#e2a64c"));
+                DrawString(ThemeDB.FallbackFont, p + new Vector2(5, 9), $"F{b.Fuel}", HorizontalAlignment.Left, -1, 8, Colors.White);
+            }
         }
         if (_simulation.HasPreview)
         {
             Vector2I tile = _simulation.PreviewTile;
             Vector2 p = new(tile.X * WorldRenderer.TileSize, tile.Y * WorldRenderer.TileSize);
             bool valid = _simulation.CanPlace(tile, _simulation.PreviewType, out _);
+            if (_simulation.PreviewType == BuildingType.Miner) DrawMiningArea(tile, true);
             DrawRect(new Rect2(p + new Vector2(1, 1), new Vector2(30, 30)), valid ? new Color(0.3f, 1f, 0.3f, 0.28f) : new Color(1f, 0.2f, 0.2f, 0.28f));
+        }
+    }
+
+
+    private void DrawMiningArea(Vector2I center, bool preview)
+    {
+        int radius = FactorySimulation.MinerMiningRadius;
+        Vector2 origin = new((center.X - radius) * WorldRenderer.TileSize, (center.Y - radius) * WorldRenderer.TileSize);
+        float size = (radius * 2 + 1) * WorldRenderer.TileSize;
+        Color fill = preview ? new Color(0.95f, 0.78f, 0.25f, 0.13f) : new Color(0.25f, 0.82f, 0.55f, 0.09f);
+        Color edge = preview ? new Color(1f, 0.83f, 0.35f, 0.85f) : new Color(0.35f, 0.9f, 0.65f, 0.55f);
+        DrawRect(new Rect2(origin, new Vector2(size, size)), fill);
+        DrawRect(new Rect2(origin, new Vector2(size, size)), edge, false, 2f);
+        for (int y = -radius; y <= radius; y++)
+        for (int x = -radius; x <= radius; x++)
+        {
+            Vector2I tile = center + new Vector2I(x, y);
+            if (WorldGenerator.GetTile(tile.X, tile.Y).Resource == ResourceType.None) continue;
+            int remaining = _simulation!.ResourceRemaining(tile);
+            Vector2 tilePos = new Vector2(tile.X, tile.Y) * WorldRenderer.TileSize;
+            if (remaining <= 0)
+                DrawRect(new Rect2(tilePos + new Vector2(2, 2), new Vector2(28, 28)), new Color(0.12f, 0.12f, 0.12f, 0.55f));
+            else
+            {
+                string amount = remaining >= 1000 ? $"{remaining / 1000f:0.0}k" : remaining.ToString();
+                DrawRect(new Rect2(tilePos + new Vector2(3, 22), new Vector2(26, 10)), new Color(0, 0, 0, 0.62f));
+                DrawString(ThemeDB.FallbackFont, tilePos + new Vector2(5, 30), amount, HorizontalAlignment.Left, -1, 8, Colors.White);
+            }
         }
     }
 
@@ -90,6 +154,19 @@ public partial class FactoryRenderer : Node2D
             DrawCircle(c, 3, new Color("#e2c66b"));
         }
         if (b.Type == BuildingType.Inserter || b.Type == BuildingType.FilterInserter) DrawLine(c, c + d * 11, new Color("#f0d58b"), 3);
+        if (b.Type == BuildingType.Rail)
+        {
+            DrawLine(p + new Vector2(5, 5), p + new Vector2(27, 27), new Color("#b7c0c2"), 3);
+            DrawLine(p + new Vector2(27, 5), p + new Vector2(5, 27), new Color("#b7c0c2"), 3);
+            DrawLine(p + new Vector2(5, 11), p + new Vector2(27, 11), new Color("#333b40"), 2);
+            DrawLine(p + new Vector2(5, 21), p + new Vector2(27, 21), new Color("#333b40"), 2);
+        }
+        if (b.Type == BuildingType.Wall)
+        {
+            DrawRect(new Rect2(p + new Vector2(3, 3), new Vector2(26, 26)), new Color("#aab0b2"));
+            DrawLine(p + new Vector2(5, 9), p + new Vector2(27, 9), new Color("#626c70"), 2);
+            DrawLine(p + new Vector2(5, 21), p + new Vector2(27, 21), new Color("#626c70"), 2);
+        }
         if (b.Type == BuildingType.FluidTank) DrawCircle(c, 8, new Color("#6da7b5"));
         if (b.Type == BuildingType.OilRefinery) DrawRect(new Rect2(p + new Vector2(7, 7), new Vector2(18, 18)), new Color("#b58a5b"));
         DrawRect(new Rect2(p + new Vector2(3, 3), new Vector2(26, 26)), new Color(0, 0, 0, 0), false, 1);

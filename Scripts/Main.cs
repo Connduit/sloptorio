@@ -13,7 +13,6 @@ public partial class Main : Node2D
     private FactorySimulation _factory = null!;
     private PlayerCharacter _player = null!;
     private Label _status = null!;
-    private Label _toast = null!;
     private Control _popup = null!;
     private VBoxContainer _popupContent = null!;
     private string _openMenu = "";
@@ -24,7 +23,6 @@ public partial class Main : Node2D
     private Vector2I _lastHoveredTile;
     private Vector2 _touchMove;
     private float _zoom = 1.5f;
-    private double _toastTimer;
     private static readonly JsonSerializerOptions JsonOptions = new() { IncludeFields = true, WriteIndented = true };
     private const float BuildRange = 8f * WorldRenderer.TileSize;
 
@@ -76,10 +74,6 @@ public partial class Main : Node2D
         _popup.AddThemeStyleboxOverride("panel", PanelStyle("#172329f5", "#78918a", 14)); layer.AddChild(_popup);
         var scroll = new ScrollContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
         _popup.AddChild(scroll); _popupContent = new VBoxContainer(); _popupContent.AddThemeConstantOverride("separation", 8); scroll.AddChild(_popupContent);
-
-        _toast = UiLabel("", 13, "#f4e6b9");
-        var toastPanel = new PanelContainer { Position = new Vector2(14, 132), CustomMinimumSize = new Vector2(320, 34) };
-        toastPanel.AddThemeStyleboxOverride("panel", PanelStyle("#172329dd", "#526b68", 8)); layer.AddChild(toastPanel); toastPanel.AddChild(_toast);
 
         // Touch-friendly directional pad. Keyboard controls remain available on desktop.
         var pad = new GridContainer { Columns = 3 }; pad.SetAnchorsPreset(Control.LayoutPreset.BottomLeft); pad.Position = new Vector2(18, -194); pad.AddThemeConstantOverride("h_separation", 4); pad.AddThemeConstantOverride("v_separation", 4); layer.AddChild(pad);
@@ -146,7 +140,7 @@ public partial class Main : Node2D
             _popupContent.AddChild(UiLabel($"Research points: {_factory.ResearchPoints} / 5", 14, "#c6d4cc"));
             var bar = new ProgressBar { MinValue = 0, MaxValue = 5, Value = _factory.ResearchPoints, ShowPercentage = false, CustomMinimumSize = new Vector2(300, 18) }; _popupContent.AddChild(bar);
             _popupContent.AddChild(UiLabel("Build a lab and supply science packs to generate research progress.", 12, "#a9b9b0"));
-            string[] tiers = { "Tier 1 · Basic automation · Splitters and solar power", "Tier 2 · Chemical processing · Underground belts and oil refinery", "Tier 3 · Advanced logistics", "Tier 4 · Rocket engineering" };
+            string[] tiers = { "Tier 1 · Basic automation · Splitters and solar power", "Tier 2 · Chemical processing · Underground belts and oil refinery", "Tier 3 · Advanced manufacturing · Engines, batteries, processing units, railways and defenses", "Tier 4 · Rocket engineering · Rocket parts and launch systems" };
             for (int i = 0; i < tiers.Length; i++)
                 _popupContent.AddChild(UiLabel($"{(i < _factory.ResearchLevel ? "✓ " : "○ ")}{tiers[i]}", 13, i < _factory.ResearchLevel ? "#8fd1a4" : "#d8c58b"));
             _popupContent.AddChild(UiLabel($"Lifetime items produced: {_factory.TotalItemsProduced}", 12, "#a9b9b0"));
@@ -186,8 +180,8 @@ public partial class Main : Node2D
         }
         if (direction.LengthSquared() > 1) direction = direction.Normalized();
         MovePlayer(direction, delta);
+        _factory.SetPlayerPosition(_player.Position);
         _factory.Simulate(delta);
-        if (_toastTimer > 0) { _toastTimer -= delta; if (_toastTimer <= 0) _toast.Text = ""; }
         UpdateStatus();
     }
 
@@ -253,7 +247,11 @@ public partial class Main : Node2D
         {
             Vector2I tile = WorldRenderer.WorldToTile(sample);
             var (terrain, _) = WorldGenerator.GetTile(tile.X, tile.Y);
-            if (terrain == TerrainType.Water || _factory.Buildings.ContainsKey(tile)) return;
+            if (terrain == TerrainType.Water) return;
+            // Most factory machines are walk-through, like in Factorio. Only
+            // definitions explicitly marked as solid should block the engineer.
+            if (_factory.Buildings.TryGetValue(tile, out BuildingState? building) &&
+                BuildingCatalog.Get(building.Type).BlocksMovement) return;
         }
         _player.Position = next;
     }
@@ -261,22 +259,78 @@ public partial class Main : Node2D
     private void UpdateStatus()
     {
         if (_status == null) return;
-        _status.Text = $"{_factory.BuildingCount} buildings  ·  T{_factory.ResearchLevel}  ·  Power {_factory.PowerConsumed}/{_factory.PowerGenerated}  ·  Iron {_factory.Count(ItemType.IronPlate)}";
+        _status.Text = $"{_factory.BuildingCount} buildings  ·  T{_factory.ResearchLevel}  ·  Power {_factory.PowerConsumed}/{_factory.PowerGenerated}  ·  Enemies {_factory.Enemies.Count}  ·  Iron {_factory.Count(ItemType.IronPlate)}";
     }
-    private void ShowToast(string message) { _toast.Text = message; _toastTimer = 2.5; }
+    private void ShowToast(string message) { /* Feedback toast removed; status remains in the main HUD. */ }
+
+    // Keyboard shortcuts are handled in _Input rather than _UnhandledInput.
+    // Godot GUI Controls can mark key events as handled before they reach
+    // _UnhandledInput, which made gameplay shortcuts stop working whenever
+    // the interface was present or had recently received a click.
+    public override void _Input(InputEvent e)
+    {
+        if (e is not InputEventKey k || !k.Pressed || k.Echo) return;
+
+        // PhysicalKeycode keeps movement/build shortcuts consistent across
+        // keyboard layouts; fall back to Keycode for virtual keyboards.
+        Key key = k.PhysicalKeycode != Key.None ? k.PhysicalKeycode : k.Keycode;
+        switch (key)
+        {
+            case Key.Escape:
+                CloseMenu();
+                _placing = true;
+                break;
+            case Key.R:
+                _factory.RotatePreview();
+                ShowToast("Rotated building preview");
+                break;
+            case Key.E:
+                _placing = false;
+                CloseMenu();
+                ShowToast("Inspect mode");
+                break;
+            case Key.Q:
+                _factory.DropInventoryAt(WorldRenderer.WorldToTile(_player.Position));
+                break;
+            case Key.F5:
+                SaveFactory();
+                break;
+            case Key.F9:
+                LoadFactory();
+                break;
+            case Key.B:
+                OpenMenu("build");
+                break;
+            case Key.I:
+                OpenMenu("inventory");
+                break;
+            case Key.T:
+                OpenMenu("research");
+                break;
+            case Key.C:
+                OpenMenu("craft");
+                break;
+            default:
+                int shortcut = key switch
+                {
+                    Key.Key1 => 0, Key.Key2 => 1, Key.Key3 => 2, Key.Key4 => 3,
+                    Key.Key5 => 4, Key.Key6 => 5, Key.Key7 => 6, Key.Key8 => 7,
+                    Key.Key9 => 8, Key.Key0 => 9, _ => -1
+                };
+                if (shortcut >= 0)
+                {
+                    var types = BuildingCatalog.All.OrderBy(x => x.RequiredResearchTier)
+                        .ThenBy(x => x.DisplayName).ToArray();
+                    if (shortcut < types.Length) Select(types[shortcut].Type);
+                }
+                else return;
+                break;
+        }
+        GetViewport().SetInputAsHandled();
+    }
 
     public override void _UnhandledInput(InputEvent e)
     {
-        if (e is InputEventKey k && k.Pressed && !k.Echo)
-        {
-            if (k.Keycode == Key.Escape) { CloseMenu(); _placing = true; return; }
-            if (k.Keycode == Key.R) { _factory.RotatePreview(); return; }
-            if (k.Keycode == Key.E) { _placing = false; CloseMenu(); return; }
-            if (k.Keycode == Key.Q) { _factory.DropInventoryAt(WorldRenderer.WorldToTile(_player.Position)); return; }
-            if (k.Keycode == Key.F5) { SaveFactory(); return; } if (k.Keycode == Key.F9) { LoadFactory(); return; }
-            int shortcut = k.Keycode switch { Key.Key1 => 0, Key.Key2 => 1, Key.Key3 => 2, Key.Key4 => 3, Key.Key5 => 4, Key.Key6 => 5, Key.Key7 => 6, Key.Key8 => 7, Key.Key9 => 8, Key.Key0 => 9, _ => -1 };
-            if (shortcut >= 0) { var types = BuildingCatalog.All.OrderBy(x => x.RequiredResearchTier).ThenBy(x => x.DisplayName).ToArray(); if (shortcut < types.Length) Select(types[shortcut].Type); }
-        }
         if (e is InputEventMouseButton m)
         {
             if (m.ButtonIndex == MouseButton.WheelUp && m.Pressed) Zoom(1.12f);

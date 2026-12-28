@@ -18,6 +18,10 @@ public static class RecipeCatalog
         new("Circuit", new() { [ItemType.IronPlate] = 1, [ItemType.CopperPlate] = 1 }, ItemType.Circuit),
         new("Science pack", new() { [ItemType.Gear] = 1, [ItemType.Circuit] = 1 }, ItemType.SciencePack),
         new("Advanced circuit", new() { [ItemType.Circuit] = 2, [ItemType.Wire] = 2 }, ItemType.AdvancedCircuit, 1, 2),
+        new("Engine", new() { [ItemType.SteelPlate] = 2, [ItemType.Gear] = 2 }, ItemType.Engine, 1, 3),
+        new("Battery", new() { [ItemType.CopperPlate] = 1, [ItemType.IronPlate] = 1, [ItemType.Plastic] = 1 }, ItemType.Battery, 1, 3),
+        new("Processing unit", new() { [ItemType.AdvancedCircuit] = 2, [ItemType.Circuit] = 5 }, ItemType.ProcessingUnit, 1, 3),
+        new("Turret ammunition", new() { [ItemType.IronPlate] = 2 }, ItemType.Ammo, 5, 3),
         new("Rocket part", new() { [ItemType.SteelPlate] = 1, [ItemType.AdvancedCircuit] = 1, [ItemType.Gear] = 1 }, ItemType.RocketPart, 1, 4)
     };
 

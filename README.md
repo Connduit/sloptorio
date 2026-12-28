@@ -61,3 +61,13 @@ dotnet build && godot-mono --path .
 - This is an implementation pass on the existing project, not a finished commercial game.
 - The simulation is intentionally simple: power is represented by a shared production budget with spatial connectivity checks; fluids use discrete units and adjacent-tile transfer.
 - No Godot/.NET build could be run in the authoring environment. Compile and test on a machine with Godot 4.5.1 .NET and .NET 8 installed.
+
+## Part 3 systems added
+
+- **Research progression:** tier 3 unlocks advanced production recipes, advanced assemblers, railways, stations, turrets, radar and walls; tier 4 unlocks rocket engineering.
+- **Advanced manufacturing:** engine, battery, processing-unit and turret-ammunition recipes are available through the crafting and assembler recipe catalog.
+- **Rail logistics:** place a train station and connect rail tiles in front of it. Interact with the station to dispatch the train and load station storage. Trains follow connected rails, transfer cargo into station storage, and can be unloaded to the player's inventory when stopped.
+- **Enemies and defenses:** after reaching research tier 3, hostile units periodically approach the factory and attack nearby buildings. Walls block the engineer and enemies; enemies can damage walls. Turrets consume crafted ammunition and automatically attack nearby enemies.
+- **Saving:** train position/cargo, enemies, building health and enemy spawn timing are included in save data (save version 4).
+
+This is the first playable implementation of Part 3. Rail routing is currently a simple connected-tile route follower rather than a full timetable/signalling system, and enemy variety/defense upgrades are not yet included.
