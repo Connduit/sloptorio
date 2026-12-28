@@ -15,6 +15,7 @@ public sealed class BuildingState
     public int Input { get; set; }
     public int Output { get; set; }
     public int Fuel { get; set; }
+    public ItemType FuelItem { get; set; }
     public int Energy { get; set; }
     public ItemType InputItem { get; set; }
     public ItemType OutputItem { get; set; }
@@ -34,6 +35,8 @@ public sealed class BuildingState
     // Advances through the miner's 5x5 scan area so mixed ore patches are mined too.
     public int MiningCursor { get; set; }
     public bool SplitterAlternate { get; set; }
+    public bool UndergroundExit { get; set; }
+    public bool UndergroundPaired { get; set; }
     public ItemType FilterItem { get; set; }
 }
 
@@ -69,6 +72,9 @@ public sealed class TrainState
     public int PreviousY { get; set; }
     public double Timer { get; set; }
     public bool Active { get; set; }
+    public int LastStationX { get; set; }
+    public int LastStationY { get; set; }
+    public bool HasLastStation { get; set; }
     public Dictionary<ItemType, int> Cargo { get; set; } = new();
 }
 
@@ -105,6 +111,9 @@ public partial class FactorySimulation : Node
     private long _totalItemsProduced;
     private int _powerGenerated;
     private int _powerConsumed;
+    // Per-source allocation prevents disconnected generators from powering unrelated networks.
+    private readonly Dictionary<Vector2I, int> _sourcePowerUsed = new();
+    private readonly Dictionary<Vector2I, int> _sourcePowerCapacity = new();
     private Vector2I _previewTile;
     private BuildingType _previewType;
     private bool _hasPreview;
@@ -187,31 +196,35 @@ public partial class FactorySimulation : Node
                     if (b.Timer >= 1.4 && b.Output < GameConfig.MachineInventoryCapacity)
                     {
                         b.Timer = 0;
-                        ItemType item = b.Fuel > 0 ? FindNextResourceInMinerArea(b) : ItemType.None;
+                        ItemType item = b.Fuel > 0 ? FindNextResourceInMinerArea(b, b.Output > 0 ? b.OutputItem : ItemType.None) : ItemType.None;
                         if (item != ItemType.None && b.Fuel > 0)
                         {
-                            b.Fuel--; b.OutputItem = item; b.Output++; b.ProductionCount++; _totalItemsProduced++;
+                            b.Fuel--; if (b.Fuel == 0) b.FuelItem = ItemType.None; b.OutputItem = item; b.Output++; b.ProductionCount++; _totalItemsProduced++;
                         }
                     }
                     break;
                 case BuildingType.Furnace:
-                    if (b.Timer >= 2.4 && b.Output < 8 && b.Input > 0 && b.Fuel > 0)
+                    if (b.Timer >= 2.4 && b.Fuel > 0 && TryGetFurnaceRecipe(b.InputItem, out ItemType furnaceOutput, out int furnaceInput, out int furnaceOutputCount) &&
+                        b.Input >= furnaceInput && CanAcceptOutput(b, furnaceOutput, furnaceOutputCount))
                     {
-                        b.Timer = 0; b.Input--; b.Fuel--; b.Output++;
-                        b.OutputItem = b.InputItem switch { ItemType.CopperOre => ItemType.CopperPlate, ItemType.IronPlate => ItemType.SteelPlate, _ => ItemType.IronPlate };
-                        b.ProductionCount++; _totalItemsProduced++;
+                        b.Timer = 0;
+                        b.Input -= furnaceInput;
+                        b.Fuel--; if (b.Fuel == 0) b.FuelItem = ItemType.None;
+                        AddMachineOutput(b, furnaceOutput, furnaceOutputCount);
                     }
                     break;
                 case BuildingType.Assembler:
                 case BuildingType.AdvancedAssembler:
-                    if (b.Timer >= (b.Type == BuildingType.AdvancedAssembler ? 1.0 : 2.0) && b.Output < 8 && TryUsePower(b, b.Type == BuildingType.AdvancedAssembler ? 3 : 2))
+                    if (b.Timer >= (b.Type == BuildingType.AdvancedAssembler ? 1.0 : 2.0))
                     {
                         RecipeDefinition? recipe = RecipeCatalog.FindMachineRecipe(b.MachineItems, _researchLevel);
-                        if (recipe != null && TryConsumeRecipeFromMachine(b, recipe))
+                        int powerCost = b.Type == BuildingType.AdvancedAssembler ? 3 : 2;
+                        if (recipe != null && CanAcceptOutput(b, recipe.Output, recipe.OutputCount) &&
+                            HasRecipeIngredients(b, recipe) && TryUsePower(b, powerCost) && TryConsumeRecipeFromMachine(b, recipe))
                         {
-                            b.Timer = 0; b.Output++; b.OutputItem = recipe.Output; b.ProductionCount++; _totalItemsProduced++;
+                            b.Timer = 0;
+                            AddMachineOutput(b, recipe.Output, recipe.OutputCount);
                         }
-                        else if (TryCraftFromInventory(b)) { b.Timer = 0; }
                     }
                     break;
                 case BuildingType.Turret:
@@ -219,7 +232,7 @@ public partial class FactorySimulation : Node
                     if (b.CombatTimer >= 0.8 && b.Fuel > 0)
                     {
                         EnemyState? target = _enemies.Where(e => new Vector2(e.X, e.Y).DistanceTo(new Vector2(b.X * WorldRenderer.TileSize + 16, b.Y * WorldRenderer.TileSize + 16)) <= 8 * WorldRenderer.TileSize).OrderBy(e => new Vector2(e.X, e.Y).DistanceTo(new Vector2(b.X * WorldRenderer.TileSize + 16, b.Y * WorldRenderer.TileSize + 16))).FirstOrDefault();
-                        if (target != null) { target.Health -= 20; b.Fuel--; b.CombatTimer = 0; if (target.Health <= 0) _enemies.Remove(target); }
+                        if (target != null) { target.Health -= 20; b.Fuel--; if (b.Fuel == 0) b.FuelItem = ItemType.None; b.CombatTimer = 0; if (target.Health <= 0) _enemies.Remove(target); }
                     }
                     break;
                 case BuildingType.SolarPanel: b.Energy = 100; break;
@@ -265,365 +278,6 @@ public partial class FactorySimulation : Node
         PushMachineOutputs();
     }
 
-    private void UpdateEnemies(double dt)
-    {
-        _enemySpawnTimer += dt;
-        double spawnInterval = _buildings.Values.Any(x => x.Type == BuildingType.Radar) ? 100.0 : 65.0;
-        if (_enemySpawnTimer >= spawnInterval && _enemies.Count < 12 && _researchLevel >= 3)
-        {
-            _enemySpawnTimer = 0;
-            Vector2 center = _playerPosition / WorldRenderer.TileSize;
-            int side = (int)(GD.Randi() % 4);
-            Vector2I offset = side switch { 0 => new Vector2I(13, 0), 1 => new Vector2I(-13, 0), 2 => new Vector2I(0, 13), _ => new Vector2I(0, -13) };
-            Vector2I tile = new((int)center.X + offset.X, (int)center.Y + offset.Y);
-            if (WorldGenerator.GetTile(tile.X, tile.Y).Terrain != TerrainType.Water)
-                _enemies.Add(new EnemyState { X = tile.X * WorldRenderer.TileSize + 16, Y = tile.Y * WorldRenderer.TileSize + 16, Health = 50 });
-        }
-        foreach (var enemy in new List<EnemyState>(_enemies))
-        {
-            enemy.AttackTimer += dt;
-            Vector2 pos = new(enemy.X, enemy.Y);
-            BuildingState? target = _buildings.Values.OrderBy(b => pos.DistanceTo(new Vector2(b.X * WorldRenderer.TileSize + 16, b.Y * WorldRenderer.TileSize + 16))).FirstOrDefault();
-            if (target == null) continue;
-            Vector2 targetPos = new(target.X * WorldRenderer.TileSize + 16, target.Y * WorldRenderer.TileSize + 16);
-            Vector2 diff = targetPos - pos;
-            if (diff.Length() > 25)
-            {
-                Vector2 next = pos + diff.Normalized() * (float)(24 * dt);
-                Vector2I tile = WorldRenderer.WorldToTile(next);
-                if (WorldGenerator.GetTile(tile.X, tile.Y).Terrain != TerrainType.Water && (!_buildings.TryGetValue(tile, out var obstacle) || obstacle.Type != BuildingType.Wall)) { enemy.X = next.X; enemy.Y = next.Y; }
-                else if (_buildings.TryGetValue(tile, out obstacle) && obstacle.Type == BuildingType.Wall && enemy.AttackTimer >= 1) { obstacle.Health -= 10; enemy.AttackTimer = 0; if (obstacle.Health <= 0) _buildings.Remove(tile); }
-            }
-            else if (enemy.AttackTimer >= 1)
-            {
-                target.Health -= 8; enemy.AttackTimer = 0;
-                if (target.Health <= 0) _buildings.Remove(new Vector2I(target.X, target.Y));
-            }
-        }
-    }
-
-    private void UpdateTrain(double dt)
-    {
-        if (!_train.Active) return;
-        _train.Timer += dt;
-        if (_train.Timer < 1.0) return;
-        _train.Timer = 0;
-        Vector2I current = new(_train.X, _train.Y);
-        BuildingState? stationStop = _buildings.Values.FirstOrDefault(station => station.Type == BuildingType.TrainStation && current.DistanceTo(new Vector2I(station.X, station.Y)) <= 1.5f);
-        if (stationStop != null)
-        {
-            int cargoTotal = _train.Cargo.Values.Sum();
-            if (cargoTotal > 0)
-            {
-                foreach (var item in new List<ItemType>(_train.Cargo.Keys))
-                {
-                    int moved = Math.Min(_train.Cargo[item], GameConfig.StorageCapacity - stationStop.StoredItems.Values.Sum());
-                    if (moved <= 0) break;
-                    stationStop.StoredItems[item] = stationStop.StoredItems.GetValueOrDefault(item) + moved;
-                    _train.Cargo[item] -= moved;
-                    if (_train.Cargo[item] <= 0) _train.Cargo.Remove(item);
-                }
-            }
-            else
-            {
-                foreach (var item in new List<ItemType>(stationStop.StoredItems.Keys))
-                {
-                    int capacity = 100 - _train.Cargo.Values.Sum();
-                    int moved = Math.Min(capacity, stationStop.StoredItems[item]);
-                    if (moved <= 0) break;
-                    _train.Cargo[item] = _train.Cargo.GetValueOrDefault(item) + moved;
-                    stationStop.StoredItems[item] -= moved;
-                    if (stationStop.StoredItems[item] <= 0) stationStop.StoredItems.Remove(item);
-                    break;
-                }
-            }
-        }
-        Vector2I next = current + _dirs[_train.Rotation];
-        if (_buildings.TryGetValue(next, out var rail) && rail.Type == BuildingType.Rail)
-        { _train.PreviousX = _train.X; _train.PreviousY = _train.Y; _train.X = next.X; _train.Y = next.Y; }
-        else
-        {
-            bool found = false;
-            for (int turn = 1; turn <= 3; turn++)
-            {
-                int direction = (_train.Rotation + turn) % 4;
-                Vector2I candidate = new Vector2I(_train.X, _train.Y) + _dirs[direction];
-                if (candidate.X == _train.PreviousX && candidate.Y == _train.PreviousY) continue;
-                if (_buildings.TryGetValue(candidate, out var connected) && connected.Type == BuildingType.Rail)
-                { _train.PreviousX = _train.X; _train.PreviousY = _train.Y; _train.X = candidate.X; _train.Y = candidate.Y; _train.Rotation = direction; found = true; break; }
-            }
-            if (!found) _train.Active = false;
-        }
-    }
-
-    private bool HasElectricity(BuildingState building)
-    {
-        Vector2I target = new(building.X, building.Y);
-        var reachedPoles = new HashSet<Vector2I>();
-        var queue = new Queue<Vector2I>();
-        foreach (var pole in _buildings.Values.Where(x => x.Type == BuildingType.PowerPole))
-            if (target.DistanceTo(new Vector2I(pole.X, pole.Y)) <= 6) { var p = new Vector2I(pole.X, pole.Y); reachedPoles.Add(p); queue.Enqueue(p); }
-        while (queue.Count > 0)
-        {
-            Vector2I current = queue.Dequeue();
-            foreach (var pole in _buildings.Values.Where(x => x.Type == BuildingType.PowerPole))
-            {
-                Vector2I p = new(pole.X, pole.Y);
-                if (!reachedPoles.Contains(p) && current.DistanceTo(p) <= 6) { reachedPoles.Add(p); queue.Enqueue(p); }
-            }
-        }
-        foreach (var source in _buildings.Values)
-        {
-            if (source.Type != BuildingType.BurnerGenerator && source.Type != BuildingType.SolarPanel && source.Type != BuildingType.Accumulator) continue;
-            if ((source.Type == BuildingType.BurnerGenerator || source.Type == BuildingType.Accumulator) && source.Energy <= 0) continue;
-            Vector2I sourcePosition = new(source.X, source.Y);
-            if (target.DistanceTo(sourcePosition) <= 6) return true;
-            if (reachedPoles.Any(p => p.DistanceTo(sourcePosition) <= 6)) return true;
-        }
-        return false;
-    }
-
-    private bool TryUsePower(BuildingState building, int amount)
-    {
-        if (!HasElectricity(building)) return false;
-        int available = _powerGenerated - _powerConsumed;
-        int deficit = Math.Max(0, amount - available);
-        if (deficit > 0)
-        {
-            int stored = _buildings.Values.Where(x => x.Type == BuildingType.Accumulator).Sum(x => x.Energy);
-            if (stored < deficit) return false;
-            foreach (var accumulator in _buildings.Values.Where(x => x.Type == BuildingType.Accumulator))
-            {
-                int take = Math.Min(deficit, accumulator.Energy);
-                accumulator.Energy -= take; deficit -= take;
-                if (deficit == 0) break;
-            }
-            _powerConsumed += available;
-            return true;
-        }
-        _powerConsumed += amount;
-        return true;
-    }
-
-    private void UpdateElectricity(double dt)
-    {
-        _powerGenerated = 0; _powerConsumed = 0;
-        foreach (var b in _buildings.Values)
-        {
-            if (b.Type == BuildingType.SolarPanel) { _powerGenerated += 8; continue; }
-            if (b.Type != BuildingType.BurnerGenerator) continue;
-            if (b.Fuel > 0 && b.Timer >= 3) { b.Timer = 0; b.Fuel--; b.Energy = Math.Min(100, b.Energy + 40); }
-            if (b.Energy > 0) { _powerGenerated += 12; b.Energy = Math.Max(0, b.Energy - 1); }
-        }
-        foreach (var accumulator in _buildings.Values.Where(x => x.Type == BuildingType.Accumulator))
-            if (_powerGenerated > 0 && accumulator.Energy < 100) accumulator.Energy = Math.Min(100, accumulator.Energy + 1);
-    }
-
-    private void MoveFluids()
-    {
-        foreach (var pump in _buildings.Values)
-        {
-            if (pump.Type != BuildingType.Pump || pump.FluidAmount <= 0) continue;
-            Vector2I origin = new(pump.X, pump.Y);
-            foreach (Vector2I direction in _dirs)
-            {
-                Vector2I next = origin + direction;
-                if (!_buildings.TryGetValue(next, out var pipe) || pipe.Type != BuildingType.Pipe) continue;
-                if (pipe.Fluid != FluidType.None && pipe.Fluid != pump.Fluid) continue;
-                int moved = Math.Min(5, Math.Min(pump.FluidAmount, 100 - pipe.FluidAmount));
-                if (moved <= 0) continue;
-                pipe.Fluid = pump.Fluid; pipe.FluidAmount += moved; pump.FluidAmount -= moved;
-                break;
-            }
-        }
-        foreach (var producer in _buildings.Values.Where(x => x.Type == BuildingType.OilRefinery && x.SecondaryFluidAmount > 0))
-        {
-            Vector2I origin = new(producer.X, producer.Y);
-            foreach (Vector2I direction in _dirs)
-            {
-                if (!_buildings.TryGetValue(origin + direction, out var pipe) || pipe.Type != BuildingType.Pipe) continue;
-                if (pipe.Fluid != FluidType.None && pipe.Fluid != producer.SecondaryFluid) continue;
-                int moved = Math.Min(5, Math.Min(producer.SecondaryFluidAmount, 100 - pipe.FluidAmount));
-                if (moved > 0) { pipe.Fluid = producer.SecondaryFluid; pipe.FluidAmount += moved; producer.SecondaryFluidAmount -= moved; }
-                break;
-            }
-        }
-        foreach (var pipe in _buildings.Values)
-        {
-            if (pipe.Type != BuildingType.Pipe || pipe.FluidAmount <= 0) continue;
-            Vector2I origin = new(pipe.X, pipe.Y);
-            foreach (Vector2I direction in _dirs)
-            {
-                if (!_buildings.TryGetValue(origin + direction, out var target)) continue;
-                if (target.Type == BuildingType.FluidTank && (target.Fluid == FluidType.None || target.Fluid == pipe.Fluid) && target.FluidAmount < 500)
-                {
-                    int moved = Math.Min(5, Math.Min(pipe.FluidAmount, 500 - target.FluidAmount));
-                    target.Fluid = pipe.Fluid; target.FluidAmount += moved; pipe.FluidAmount -= moved;
-                    break;
-                }
-                if ((target.Type == BuildingType.ChemicalPlant || target.Type == BuildingType.OilRefinery) && target.FluidAmount < 100 && (target.Fluid == FluidType.None || target.Fluid == pipe.Fluid))
-                {
-                    int moved = Math.Min(5, Math.Min(pipe.FluidAmount, 100 - target.FluidAmount));
-                    target.Fluid = pipe.Fluid; target.FluidAmount += moved; pipe.FluidAmount -= moved;
-                    break;
-                }
-                if (target.Type == BuildingType.ChemicalPlant && target.SecondaryFluidAmount < 100 && (target.SecondaryFluid == FluidType.None || target.SecondaryFluid == pipe.Fluid))
-                {
-                    int moved = Math.Min(5, Math.Min(pipe.FluidAmount, 100 - target.SecondaryFluidAmount));
-                    target.SecondaryFluid = pipe.Fluid; target.SecondaryFluidAmount += moved; pipe.FluidAmount -= moved;
-                    break;
-                }
-                if (target.Type == BuildingType.Pipe && (target.Fluid == FluidType.None || target.Fluid == pipe.Fluid) && target.FluidAmount < 100)
-                {
-                    int moved = Math.Min(2, Math.Min(pipe.FluidAmount, 100 - target.FluidAmount));
-                    target.Fluid = pipe.Fluid; target.FluidAmount += moved; pipe.FluidAmount -= moved;
-                    break;
-                }
-            }
-        }
-        foreach (var tank in _buildings.Values.Where(x => x.Type == BuildingType.FluidTank && x.FluidAmount > 0))
-        {
-            Vector2I outputPosition = new Vector2I(tank.X, tank.Y) + _dirs[tank.Rotation];
-            if (!_buildings.TryGetValue(outputPosition, out var outputPipe) || outputPipe.Type != BuildingType.Pipe) continue;
-            if (outputPipe.Fluid != FluidType.None && outputPipe.Fluid != tank.Fluid) continue;
-            int moved = Math.Min(5, Math.Min(tank.FluidAmount, 100 - outputPipe.FluidAmount));
-            if (moved > 0) { outputPipe.Fluid = tank.Fluid; outputPipe.FluidAmount += moved; tank.FluidAmount -= moved; }
-        }
-    }
-
-    private bool TryConsumeRecipeFromMachine(BuildingState building, RecipeDefinition recipe)
-    {
-        if (!recipe.Inputs.All(pair => building.MachineItems.GetValueOrDefault(pair.Key) >= pair.Value)) return false;
-        foreach (var pair in recipe.Inputs)
-        {
-            building.MachineItems[pair.Key] -= pair.Value;
-            if (building.MachineItems[pair.Key] <= 0) building.MachineItems.Remove(pair.Key);
-            building.Input -= pair.Value;
-        }
-        building.InputItem = building.MachineItems.Keys.FirstOrDefault();
-        return true;
-    }
-
-    private static void AddMachineItem(BuildingState building, ItemType item, int count = 1)
-    {
-        if (item == ItemType.None || count <= 0) return;
-        building.MachineItems[item] = building.MachineItems.GetValueOrDefault(item) + count;
-        building.Input += count;
-        building.InputItem = building.MachineItems.Keys.First();
-    }
-
-    private bool TryCraftFromInventory(BuildingState building)
-    {
-        foreach (var recipe in RecipeCatalog.All)
-        {
-            if (recipe.RequiredResearchTier > _researchLevel) continue;
-            bool canCraft = recipe.Inputs.All(pair => Count(pair.Key) >= pair.Value);
-            if (!canCraft) continue;
-            foreach (var pair in recipe.Inputs) Take(pair.Key, pair.Value);
-            building.OutputItem = recipe.Output; building.ProductionCount++; building.Output++;
-            _totalItemsProduced++;
-            return true;
-        }
-        return false;
-    }
-
-    private void MoveBelts()
-    {
-        var list = new List<BuildingState>(_buildings.Values);
-        foreach (var belt in list)
-        {
-            if (belt.Type != BuildingType.Belt && belt.Type != BuildingType.FastBelt && belt.Type != BuildingType.Splitter && belt.Type != BuildingType.UndergroundBelt) continue;
-            if (belt.BeltItem == ItemType.None) continue;
-            belt.BeltProgress += belt.Type == BuildingType.FastBelt ? 1.0 : 0.55;
-            if (belt.BeltProgress < 1) continue;
-
-            Vector2I position = new(belt.X, belt.Y);
-            if (belt.Type == BuildingType.Splitter)
-            {
-                Vector2I left = position + _dirs[(belt.Rotation + 3) % 4];
-                Vector2I right = position + _dirs[(belt.Rotation + 1) % 4];
-                Vector2I first = belt.SplitterAlternate ? left : right;
-                Vector2I second = belt.SplitterAlternate ? right : left;
-                if (TrySendToBelt(first, belt.BeltItem) || TrySendToBelt(second, belt.BeltItem))
-                {
-                    belt.BeltItem = ItemType.None; belt.BeltProgress = 0; belt.SplitterAlternate = !belt.SplitterAlternate;
-                }
-                continue;
-            }
-
-            if (belt.Type == BuildingType.UndergroundBelt)
-            {
-                Vector2I direction = _dirs[belt.Rotation];
-                var exit = _buildings.Values.FirstOrDefault(x => x.Type == BuildingType.UndergroundBelt && x.Rotation == belt.Rotation &&
-                    (x.X - belt.X) * direction.X + (x.Y - belt.Y) * direction.Y > 1 &&
-                    (x.X - belt.X) * direction.X + (x.Y - belt.Y) * direction.Y <= 8 &&
-                    Math.Abs((x.X - belt.X) * direction.Y - (x.Y - belt.Y) * direction.X) == 0);
-                if (exit != null && exit.BeltItem == ItemType.None)
-                { exit.BeltItem = belt.BeltItem; exit.BeltProgress = 0; belt.BeltItem = ItemType.None; belt.BeltProgress = 0; }
-                continue;
-            }
-
-            Vector2I next = position + _dirs[belt.Rotation];
-            if (_buildings.TryGetValue(next, out var target))
-            {
-                if ((target.Type == BuildingType.Belt || target.Type == BuildingType.FastBelt || target.Type == BuildingType.Splitter || target.Type == BuildingType.UndergroundBelt) && target.BeltItem == ItemType.None)
-                { target.BeltItem = belt.BeltItem; target.BeltProgress = 0; belt.BeltItem = ItemType.None; belt.BeltProgress = 0; }
-                else if ((target.Type == BuildingType.Assembler || target.Type == BuildingType.AdvancedAssembler) && target.Input < GameConfig.MachineInventoryCapacity)
-                { AddMachineItem(target, belt.BeltItem); belt.BeltItem = ItemType.None; belt.BeltProgress = 0; }
-                else if ((target.Type == BuildingType.Furnace || target.Type == BuildingType.Lab) && target.Input < GameConfig.MachineInventoryCapacity && (target.Input == 0 || target.InputItem == belt.BeltItem) && (target.Type != BuildingType.Lab || belt.BeltItem == ItemType.SciencePack))
-                { target.InputItem = belt.BeltItem; target.Input++; belt.BeltItem = ItemType.None; belt.BeltProgress = 0; }
-            }
-            else if (Add(belt.BeltItem) > 0) { belt.BeltItem = ItemType.None; belt.BeltProgress = 0; }
-        }
-    }
-
-    private bool TrySendToBelt(Vector2I position, ItemType item)
-    {
-        if (!_buildings.TryGetValue(position, out var target) || (target.Type != BuildingType.Belt && target.Type != BuildingType.FastBelt) || target.BeltItem != ItemType.None) return false;
-        target.BeltItem = item; target.BeltProgress = 0; return true;
-    }
-
-    private void MoveInserters()
-    {
-        foreach (var b in _buildings.Values) if ((b.Type == BuildingType.Inserter || b.Type == BuildingType.FilterInserter) && b.Timer >= .55)
-        {
-            b.Timer=0; Vector2I p=new(b.X,b.Y); Vector2I from=p-_dirs[b.Rotation], to=p+_dirs[b.Rotation];
-            if (_buildings.TryGetValue(from, out var src) && (src.Type == BuildingType.Belt || src.Type == BuildingType.FastBelt) && src.BeltItem != ItemType.None &&
-                _buildings.TryGetValue(to, out var dst) && (dst.Type == BuildingType.Furnace || dst.Type == BuildingType.Assembler || dst.Type == BuildingType.AdvancedAssembler || dst.Type == BuildingType.Lab) &&
-                (dst.Type != BuildingType.Lab || src.BeltItem == ItemType.SciencePack) && (b.Type != BuildingType.FilterInserter || b.FilterItem == ItemType.None || b.FilterItem == src.BeltItem) && dst.Input < GameConfig.MachineInventoryCapacity && (dst.Type == BuildingType.Assembler || dst.Type == BuildingType.AdvancedAssembler || dst.Input == 0 || dst.InputItem == src.BeltItem))
-            { if (dst.Type == BuildingType.Assembler || dst.Type == BuildingType.AdvancedAssembler) AddMachineItem(dst, src.BeltItem); else { dst.InputItem = src.BeltItem; dst.Input++; } src.BeltItem = ItemType.None; src.BeltProgress = 0; }
-            else if (_buildings.TryGetValue(to, out dst) && dst.Output > 0 && dst.OutputItem != ItemType.None && _buildings.TryGetValue(from, out src) && (src.Type == BuildingType.Belt || src.Type == BuildingType.FastBelt) && src.BeltItem == ItemType.None && (b.Type != BuildingType.FilterInserter || b.FilterItem == ItemType.None || b.FilterItem == dst.OutputItem))
-            { src.BeltItem = dst.OutputItem; dst.Output--; }
-        }
-    }
-
-    private void PushMachineOutputs()
-    {
-        foreach(var b in _buildings.Values) if(b.Output>0 && b.OutputItem!=ItemType.None)
-        {
-            Vector2I next = new Vector2I(b.X, b.Y) + _dirs[b.Rotation];
-            if(_buildings.TryGetValue(next,out var belt) && (belt.Type==BuildingType.Belt || belt.Type==BuildingType.FastBelt || belt.Type==BuildingType.Splitter || belt.Type==BuildingType.UndergroundBelt) && belt.BeltItem==ItemType.None)
-            { belt.BeltItem=b.OutputItem; belt.BeltProgress=0; b.Output--; }
-            else if (b.Type == BuildingType.Miner && !_buildings.ContainsKey(next))
-            {
-                // Burner miners eject each mined item onto the tile directly in
-                // front of their output. The player must walk over and collect it.
-                AddDroppedItem(next, b.OutputItem, 1);
-                b.Output--;
-            }
-            else if(!_buildings.ContainsKey(next) && Add(b.OutputItem) > 0) { b.Output--; }
-        }
-    }
-
-
-    private void AddDroppedItem(Vector2I tile, ItemType item, int count)
-    {
-        if (item == ItemType.None || count <= 0) return;
-        if (!_droppedItems.TryGetValue(tile, out var stacks))
-            _droppedItems[tile] = stacks = new Dictionary<ItemType, int>();
-        stacks[item] = stacks.GetValueOrDefault(item) + count;
-    }
-
     public const int MinerMiningRadius = 2; // 5x5 square.
 
     private int InitialResourceAmount(Vector2I tile)
@@ -665,7 +319,7 @@ public partial class FactorySimulation : Node
         _ => ItemType.None
     };
 
-    private ItemType FindNextResourceInMinerArea(BuildingState miner)
+    private ItemType FindNextResourceInMinerArea(BuildingState miner, ItemType allowedOutput = ItemType.None)
     {
         const int width = MinerMiningRadius * 2 + 1;
         const int area = width * width;
@@ -678,7 +332,7 @@ public partial class FactorySimulation : Node
             Vector2I tile = new(miner.X + x, miner.Y + y);
             ResourceType resource = WorldGenerator.GetTile(tile.X, tile.Y).Resource;
             ItemType item = ResourceToItem(resource);
-            if (item == ItemType.None || ResourceRemaining(tile) <= 0) continue;
+            if (item == ItemType.None || (allowedOutput != ItemType.None && item != allowedOutput) || ResourceRemaining(tile) <= 0) continue;
             _resourceAmounts[tile] = ResourceRemaining(tile) - 1;
             miner.MiningCursor = (index + 1) % area;
             return item;
@@ -706,30 +360,87 @@ public partial class FactorySimulation : Node
         BuildingDefinition definition = BuildingCatalog.Get(type);
         Take(ItemType.IronPlate, definition.IronPlateCost); Take(ItemType.Stone, definition.StoneCost);
         Take(ItemType.Gear, definition.GearCost); Take(ItemType.Coal, definition.CoalCost);
-        _buildings[tile] = new BuildingState { X = tile.X, Y = tile.Y, Type = type, Rotation = _rotation };
+        var building = new BuildingState { X = tile.X, Y = tile.Y, Type = type, Rotation = _rotation };
+        if (type == BuildingType.UndergroundBelt)
+        {
+            Vector2I direction = _dirs[_rotation];
+            bool paired = false;
+            // Prefer an existing unpaired entrance behind this tile.
+            for (int distance = 2; distance <= 8; distance++)
+            {
+                Vector2I candidate = tile - direction * distance;
+                if (_buildings.TryGetValue(candidate, out var existing) && existing.Type == BuildingType.UndergroundBelt && existing.Rotation == _rotation && !existing.UndergroundPaired)
+                { building.UndergroundExit = true; building.UndergroundPaired = true; existing.UndergroundPaired = true; paired = true; break; }
+            }
+            // If an exit was placed first, this new tile becomes its entrance.
+            if (!paired)
+                for (int distance = 2; distance <= 8; distance++)
+                {
+                    Vector2I candidate = tile + direction * distance;
+                    if (_buildings.TryGetValue(candidate, out var existing) && existing.Type == BuildingType.UndergroundBelt && existing.Rotation == _rotation && !existing.UndergroundPaired)
+                    { existing.UndergroundExit = true; existing.UndergroundPaired = true; building.UndergroundPaired = true; paired = true; break; }
+                }
+        }
+        _buildings[tile] = building;
         Status = $"Built {definition.DisplayName}"; StateChanged?.Invoke();
     }
-    public void Remove(Vector2I tile) { if(_buildings.Remove(tile)) Status="Building removed"; StateChanged?.Invoke(); }
+    public void Remove(Vector2I tile)
+    {
+        if (!_buildings.TryGetValue(tile, out var building)) return;
+        _buildings.Remove(tile);
+        // Never silently destroy machine contents when dismantling equipment.
+        foreach (var pair in building.StoredItems) AddDroppedItem(tile, pair.Key, pair.Value);
+        foreach (var pair in building.MachineItems) AddDroppedItem(tile, pair.Key, pair.Value);
+        if (building.Input > 0 && building.InputItem != ItemType.None && building.MachineItems.Count == 0)
+            AddDroppedItem(tile, building.InputItem, building.Input);
+        if (building.Output > 0 && building.OutputItem != ItemType.None) AddDroppedItem(tile, building.OutputItem, building.Output);
+        if (building.BeltItem != ItemType.None) AddDroppedItem(tile, building.BeltItem, 1);
+        if (building.Fuel > 0)
+        {
+            ItemType fuelItem = building.FuelItem != ItemType.None ? building.FuelItem :
+                (building.Type == BuildingType.Turret ? ItemType.Ammo : ItemType.Coal);
+            AddDroppedItem(tile, fuelItem, building.Fuel);
+        }
+        Status = "Building removed; contents dropped on the ground";
+        StateChanged?.Invoke();
+    }
     public void RotatePreview()=>_rotation=(_rotation+1)%4;
     public BuildingType? BuildingAt(Vector2I p)=>_buildings.TryGetValue(p,out var b)?b.Type:null;
 
+    private ItemType SelectNextAssemblerIngredient(BuildingState building)
+    {
+        // Prefer ingredients that complete a recipe already supportable by the
+        // combination of machine contents and player inventory. This avoids
+        // filling the machine with unrelated items and blocking the desired craft.
+        foreach (RecipeDefinition recipe in RecipeCatalog.All.Where(r => r.RequiredResearchTier <= _researchLevel))
+        {
+            bool canComplete = recipe.Inputs.All(pair =>
+                building.MachineItems.GetValueOrDefault(pair.Key) + Count(pair.Key) >= pair.Value);
+            if (!canComplete) continue;
+            foreach (var pair in recipe.Inputs)
+                if (building.MachineItems.GetValueOrDefault(pair.Key) < pair.Value && Count(pair.Key) > 0)
+                    return pair.Key;
+        }
+        return _inventory.Where(pair => pair.Value > 0).Select(pair => pair.Key).FirstOrDefault();
+    }
+
     public void Interact(Vector2I tile)
     {
+        if (_droppedItems.TryGetValue(tile, out var groundStacks))
+        {
+            bool pickedUp = false;
+            foreach (var item in new List<ItemType>(groundStacks.Keys))
+            {
+                int collected = Add(item, groundStacks[item]);
+                groundStacks[item] -= collected;
+                if (groundStacks[item] <= 0) groundStacks.Remove(item);
+                if (collected > 0) { Status = $"Picked up {collected} {ItemCatalog.Get(item).DisplayName}"; pickedUp = true; break; }
+            }
+            if (groundStacks.Count == 0) _droppedItems.Remove(tile);
+            if (pickedUp) { StateChanged?.Invoke(); return; }
+        }
         if(!_buildings.TryGetValue(tile,out var b))
         {
-            if (_droppedItems.TryGetValue(tile, out var stacks))
-            {
-                bool pickedUp = false;
-                foreach (var item in new List<ItemType>(stacks.Keys))
-                {
-                    int collected = Add(item, stacks[item]);
-                    stacks[item] -= collected;
-                    if (stacks[item] <= 0) stacks.Remove(item);
-                    if (collected > 0) { Status = $"Picked up {collected} {ItemCatalog.Get(item).DisplayName}"; pickedUp = true; break; }
-                }
-                if (stacks.Count == 0) _droppedItems.Remove(tile);
-                if (pickedUp) { StateChanged?.Invoke(); return; }
-            }
             Status=$"{WorldRenderer.GetTileDescription(tile)} at {tile}"; return;
         }
         if (b.Output > 0 && b.OutputItem != ItemType.None)
@@ -743,23 +454,27 @@ public partial class FactorySimulation : Node
         switch(b.Type)
         {
             case BuildingType.Miner:
-                if (b.Fuel < GameConfig.MachineInventoryCapacity && Take(ItemType.Coal))
-                { b.Fuel++; Status = $"Loaded coal · miner fuel {b.Fuel}/{GameConfig.MachineInventoryCapacity}"; }
-                else if (b.Fuel < GameConfig.MachineInventoryCapacity && Take(ItemType.Wood))
-                { b.Fuel++; Status = $"Loaded wood · miner fuel {b.Fuel}/{GameConfig.MachineInventoryCapacity}"; }
+                ItemType minerFuel = b.FuelItem == ItemType.None ? (Count(ItemType.Coal) > 0 ? ItemType.Coal : ItemType.Wood) : b.FuelItem;
+                if (b.Fuel < GameConfig.MachineInventoryCapacity && Take(minerFuel))
+                { b.Fuel++; b.FuelItem = minerFuel; Status = $"Loaded {minerFuel} · miner fuel {b.Fuel}/{GameConfig.MachineInventoryCapacity}"; }
                 else Status = $"Miner fuel {b.Fuel}/{GameConfig.MachineInventoryCapacity} · output tile: facing direction";
                 break;
             case BuildingType.Furnace:
                 if (b.Input < GameConfig.MachineInventoryCapacity && (b.Input == 0 || b.InputItem == ItemType.IronOre) && Take(ItemType.IronOre)) { b.Input++; b.InputItem=ItemType.IronOre; Status="Loaded iron ore"; }
                 else if (b.Input < GameConfig.MachineInventoryCapacity && (b.Input == 0 || b.InputItem == ItemType.CopperOre) && Take(ItemType.CopperOre)) { b.Input++; b.InputItem=ItemType.CopperOre; Status="Loaded copper ore"; }
                 else if (b.Input < GameConfig.MachineInventoryCapacity && (b.Input == 0 || b.InputItem == ItemType.IronPlate) && Take(ItemType.IronPlate)) { b.Input++; b.InputItem=ItemType.IronPlate; Status="Loaded iron plate for steel"; }
-                else if (b.Fuel < GameConfig.MachineInventoryCapacity && Take(ItemType.Coal)) { b.Fuel++; Status="Loaded furnace coal"; }
+                else if (b.Fuel < GameConfig.MachineInventoryCapacity && (b.FuelItem == ItemType.None || b.FuelItem == ItemType.Coal) && Take(ItemType.Coal)) { b.Fuel++; b.FuelItem = ItemType.Coal; Status="Loaded furnace coal"; }
                 else Status=$"Furnace input {b.Input}, fuel {b.Fuel}, output {b.Output}"; break;
             case BuildingType.Assembler:
             case BuildingType.AdvancedAssembler:
-                if (b.Input <= GameConfig.MachineInventoryCapacity - 2 && Take(ItemType.IronPlate, 2)) { AddMachineItem(b, ItemType.IronPlate, 2); Status = "Loaded 2 iron plates"; }
-                else if (b.Input < GameConfig.MachineInventoryCapacity && Take(ItemType.CopperPlate)) { AddMachineItem(b, ItemType.CopperPlate); Status = "Loaded copper plate"; }
-                else Status = $"Assembler input {b.Input}/16 · output {b.Output}";
+                if (b.Input < GameConfig.MachineInventoryCapacity)
+                {
+                    ItemType ingredient = SelectNextAssemblerIngredient(b);
+                    if (ingredient != ItemType.None && Take(ingredient))
+                    { AddMachineItem(b, ingredient); Status = $"Loaded {ItemCatalog.Get(ingredient).DisplayName}"; }
+                    else Status = $"Assembler input {b.Input}/{GameConfig.MachineInventoryCapacity} · output {b.Output}";
+                }
+                else Status = $"Assembler input {b.Input}/{GameConfig.MachineInventoryCapacity} · output {b.Output}";
                 break;
             case BuildingType.FilterInserter:
                 var filterItems = Enum.GetValues<ItemType>().Where(x => x != ItemType.None).ToArray();
@@ -767,9 +482,9 @@ public partial class FactorySimulation : Node
                 b.FilterItem = filterItems[(filterIndex + 1) % filterItems.Length];
                 Status = $"Inserter filter: {ItemCatalog.Get(b.FilterItem).DisplayName}";
                 break;
-            case BuildingType.BurnerGenerator: if(b.Fuel<GameConfig.MachineInventoryCapacity && Take(ItemType.Coal)) { b.Fuel++; Status="Generator fueled"; } else Status=$"Generator fuel {b.Fuel}"; break;
+            case BuildingType.BurnerGenerator: if(b.Fuel<GameConfig.MachineInventoryCapacity && (b.FuelItem == ItemType.None || b.FuelItem == ItemType.Coal) && Take(ItemType.Coal)) { b.Fuel++; b.FuelItem = ItemType.Coal; Status="Generator fueled"; } else Status=$"Generator fuel {b.Fuel}"; break;
             case BuildingType.Lab: if(b.Input<GameConfig.MachineInventoryCapacity && Take(ItemType.SciencePack)) { b.Input++; Status="Science pack inserted"; } else Status=$"Lab science {b.Input}/5"; break;
-            case BuildingType.Turret: if (b.Fuel < GameConfig.MachineInventoryCapacity && Take(ItemType.Ammo, 1)) { b.Fuel++; Status = $"Turret ammunition {b.Fuel}"; } else Status = $"Turret ammunition {b.Fuel}/{GameConfig.MachineInventoryCapacity}"; break;
+            case BuildingType.Turret: if (b.Fuel < GameConfig.MachineInventoryCapacity && Take(ItemType.Ammo, 1)) { b.Fuel++; b.FuelItem = ItemType.Ammo; Status = $"Turret ammunition {b.Fuel}"; } else Status = $"Turret ammunition {b.Fuel}/{GameConfig.MachineInventoryCapacity}"; break;
             case BuildingType.TrainStation:
                 if (!_train.Active && _train.Cargo.Count > 0)
                 {
@@ -782,7 +497,7 @@ public partial class FactorySimulation : Node
                 else if (!_train.Active)
                 {
                     Vector2I station = new(b.X, b.Y); Vector2I railTile = station + _dirs[b.Rotation];
-                    if (_buildings.TryGetValue(railTile, out var rail) && rail.Type == BuildingType.Rail) { _train.X = railTile.X; _train.Y = railTile.Y; _train.PreviousX = b.X; _train.PreviousY = b.Y; _train.Rotation = b.Rotation; _train.Active = true; Status = "Train dispatched"; }
+                    if (_buildings.TryGetValue(railTile, out var rail) && rail.Type == BuildingType.Rail) { _train.X = railTile.X; _train.Y = railTile.Y; _train.PreviousX = b.X; _train.PreviousY = b.Y; _train.Rotation = b.Rotation; _train.LastStationX = b.X; _train.LastStationY = b.Y; _train.HasLastStation = true; _train.Active = true; Status = "Train dispatched"; }
                     else Status = "Place rail directly in front of the station first";
                 }
                 else
@@ -859,7 +574,7 @@ public partial class FactorySimulation : Node
 
     public FactorySaveData Export()
     {
-        var d=new FactorySaveData{SaveVersion=GameConfig.SaveVersion,WorldSeed=WorldGenerator.Seed,ResearchLevel=_researchLevel,ResearchPoints=_researchPoints,TotalItemsProduced=_totalItemsProduced,Inventory=new Dictionary<ItemType,int>(_inventory), Train=new TrainState { X=_train.X, Y=_train.Y, Rotation=_train.Rotation, PreviousX=_train.PreviousX, PreviousY=_train.PreviousY, Timer=_train.Timer, Active=_train.Active, Cargo=new Dictionary<ItemType,int>(_train.Cargo) }, EnemySpawnTimer=_enemySpawnTimer};
+        var d=new FactorySaveData{SaveVersion=GameConfig.SaveVersion,WorldSeed=WorldGenerator.Seed,ResearchLevel=_researchLevel,ResearchPoints=_researchPoints,TotalItemsProduced=_totalItemsProduced,Inventory=new Dictionary<ItemType,int>(_inventory), Train=new TrainState { X=_train.X, Y=_train.Y, Rotation=_train.Rotation, PreviousX=_train.PreviousX, PreviousY=_train.PreviousY, Timer=_train.Timer, Active=_train.Active, LastStationX=_train.LastStationX, LastStationY=_train.LastStationY, HasLastStation=_train.HasLastStation, Cargo=new Dictionary<ItemType,int>(_train.Cargo) }, EnemySpawnTimer=_enemySpawnTimer};
         foreach (var enemy in _enemies) d.Enemies.Add(new EnemyState { X=enemy.X, Y=enemy.Y, Health=enemy.Health, AttackTimer=enemy.AttackTimer });
         foreach (var node in _resourceAmounts) d.ResourceNodes.Add(new ResourceNodeState { X = node.Key.X, Y = node.Key.Y, Remaining = node.Value });
         foreach(var b in _buildings.Values) d.Buildings.Add(b);
@@ -888,7 +603,10 @@ public partial class FactorySimulation : Node
             if (building is null || !Enum.IsDefined(building.Type)) continue;
             building.Rotation = ((building.Rotation % 4) + 4) % 4;
             building.Health = Math.Clamp(building.Health, 1, 100);
-            building.CombatTimer = Math.Max(0, building.CombatTimer);
+            building.Timer = double.IsFinite(building.Timer) ? Math.Clamp(building.Timer, 0, 3600) : 0;
+            building.CombatTimer = double.IsFinite(building.CombatTimer) ? Math.Clamp(building.CombatTimer, 0, 60) : 0;
+            building.BeltProgress = double.IsFinite(building.BeltProgress) ? Math.Clamp(building.BeltProgress, 0, 1) : 0;
+            building.Energy = Math.Clamp(building.Energy, 0, 100);
             building.Input = Math.Clamp(building.Input, 0, GameConfig.MachineInventoryCapacity);
             building.Output = Math.Clamp(building.Output, 0, GameConfig.MachineInventoryCapacity);
             building.Fuel = Math.Clamp(building.Fuel, 0, GameConfig.MachineInventoryCapacity);
@@ -897,12 +615,25 @@ public partial class FactorySimulation : Node
             if (!Enum.IsDefined(building.Fluid)) building.Fluid = FluidType.None;
             if (!Enum.IsDefined(building.SecondaryFluid)) building.SecondaryFluid = FluidType.None;
             if (!Enum.IsDefined(building.FilterItem)) building.FilterItem = ItemType.None;
+            if (!Enum.IsDefined(building.FuelItem)) building.FuelItem = ItemType.None;
+            if (!Enum.IsDefined(building.InputItem)) building.InputItem = ItemType.None;
+            if (!Enum.IsDefined(building.OutputItem)) building.OutputItem = ItemType.None;
+            if (!Enum.IsDefined(building.BeltItem)) building.BeltItem = ItemType.None;
+            if (building.Fuel == 0) building.FuelItem = ItemType.None;
             building.StoredItems ??= new Dictionary<ItemType, int>();
             building.MachineItems ??= new Dictionary<ItemType, int>();
             if ((building.Type == BuildingType.Assembler || building.Type == BuildingType.AdvancedAssembler) && building.MachineItems.Count == 0 && building.Input > 0 && building.InputItem != ItemType.None)
                 building.MachineItems[building.InputItem] = building.Input;
+            int machineCapacityLeft = GameConfig.MachineInventoryCapacity;
             foreach (var item in new List<ItemType>(building.MachineItems.Keys))
-                if (!Enum.IsDefined(item) || item == ItemType.None || building.MachineItems[item] <= 0) building.MachineItems.Remove(item);
+            {
+                int count = building.MachineItems[item];
+                if (!Enum.IsDefined(item) || item == ItemType.None || count <= 0 || machineCapacityLeft <= 0)
+                { building.MachineItems.Remove(item); continue; }
+                int keep = Math.Min(count, machineCapacityLeft);
+                building.MachineItems[item] = keep;
+                machineCapacityLeft -= keep;
+            }
             building.Input = (building.Type == BuildingType.Assembler || building.Type == BuildingType.AdvancedAssembler) ? building.MachineItems.Values.Sum() : building.Input;
             foreach (var item in new List<ItemType>(building.StoredItems.Keys))
             {
@@ -920,6 +651,20 @@ public partial class FactorySimulation : Node
                 }
             }
             restoredBuildings[new Vector2I(building.X, building.Y)] = building;
+        }
+        // Reconstruct directional underground pairs when loading older saves
+        // that predate explicit entrance/exit metadata.
+        foreach (var entrance in restoredBuildings.Values.Where(x => x.Type == BuildingType.UndergroundBelt && !x.UndergroundPaired).ToList())
+        {
+            Vector2I direction = _dirs[entrance.Rotation];
+            for (int distance = 2; distance <= 8; distance++)
+            {
+                Vector2I candidate = new Vector2I(entrance.X, entrance.Y) + direction * distance;
+                if (!restoredBuildings.TryGetValue(candidate, out var exit) || exit.Type != BuildingType.UndergroundBelt || exit.Rotation != entrance.Rotation || exit.UndergroundPaired) continue;
+                entrance.UndergroundExit = false; entrance.UndergroundPaired = true;
+                exit.UndergroundExit = true; exit.UndergroundPaired = true;
+                break;
+            }
         }
         _buildings.Clear();
         foreach (var pair in restoredBuildings) _buildings.Add(pair.Key, pair.Value);
@@ -944,9 +689,32 @@ public partial class FactorySimulation : Node
         _totalItemsProduced = Math.Max(0, d.TotalItemsProduced);
         _researchLevel = Math.Clamp(d.ResearchLevel, 0, 5);
         _researchPoints = Math.Clamp(d.ResearchPoints, 0, 4);
-        _enemies.Clear(); if (d.Enemies is not null) _enemies.AddRange(d.Enemies.Where(e => e is not null && e.Health > 0).Take(32));
-        if (d.Train is not null) { _train.X=d.Train.X; _train.Y=d.Train.Y; _train.Rotation=Math.Clamp(d.Train.Rotation,0,3); _train.PreviousX=d.Train.PreviousX; _train.PreviousY=d.Train.PreviousY; _train.Timer=Math.Max(0,d.Train.Timer); _train.Active=d.Train.Active; _train.Cargo=d.Train.Cargo ?? new Dictionary<ItemType,int>(); } else { _train.Active=false; _train.Cargo.Clear(); }
-        _enemySpawnTimer = Math.Max(0, d.EnemySpawnTimer);
+        _enemies.Clear();
+        if (d.Enemies is not null)
+            foreach (var enemy in d.Enemies.Where(e => e is not null && e.Health > 0 && float.IsFinite(e.X) && float.IsFinite(e.Y)).Take(32))
+                _enemies.Add(new EnemyState { X = Math.Clamp(enemy.X, -100000, 100000), Y = Math.Clamp(enemy.Y, -100000, 100000), Health = Math.Clamp(enemy.Health, 1, 500), AttackTimer = double.IsFinite(enemy.AttackTimer) ? Math.Clamp(enemy.AttackTimer, 0, 60) : 0 });
+        _train.Cargo.Clear();
+        if (d.Train is not null)
+        {
+            _train.X=d.Train.X; _train.Y=d.Train.Y; _train.Rotation=Math.Clamp(d.Train.Rotation,0,3);
+            _train.PreviousX=d.Train.PreviousX; _train.PreviousY=d.Train.PreviousY;
+            _train.Timer=double.IsFinite(d.Train.Timer) ? Math.Clamp(d.Train.Timer,0,60) : 0; _train.Active=d.Train.Active;
+            _train.LastStationX=d.Train.LastStationX; _train.LastStationY=d.Train.LastStationY; _train.HasLastStation=d.Train.HasLastStation;
+            if (d.Train.Cargo is not null)
+            {
+                int cargoCapacityLeft = GameConfig.StorageCapacity;
+                foreach (var pair in d.Train.Cargo)
+                {
+                    if (!Enum.IsDefined(pair.Key) || pair.Key == ItemType.None || pair.Value <= 0 || cargoCapacityLeft <= 0) continue;
+                    int keep = Math.Min(cargoCapacityLeft, pair.Value);
+                    _train.Cargo[pair.Key] = keep;
+                    cargoCapacityLeft -= keep;
+                }
+            }
+            if (_train.Active && (!_buildings.TryGetValue(new Vector2I(_train.X, _train.Y), out var trainRail) || trainRail.Type != BuildingType.Rail))
+                _train.Active = false;
+        } else _train.Active=false;
+        _enemySpawnTimer = double.IsFinite(d.EnemySpawnTimer) ? Math.Clamp(d.EnemySpawnTimer, 0, 100000) : 0;
         WorldGenerator.SetSeed(d.WorldSeed);
         Status = "Factory loaded";
         StateChanged?.Invoke();

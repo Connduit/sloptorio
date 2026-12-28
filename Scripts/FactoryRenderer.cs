@@ -26,6 +26,26 @@ public partial class FactoryRenderer : Node2D
     public override void _Draw()
     {
         if (_simulation is null) return;
+        // Subtle wiring lines make electrical connectivity visible in-world.
+        var poles = _simulation.Buildings.Values.Where(x => x.Type == BuildingType.PowerPole).ToArray();
+        foreach (var pole in poles)
+        {
+            Vector2 from = new((pole.X + 0.5f) * WorldRenderer.TileSize, (pole.Y + 0.5f) * WorldRenderer.TileSize);
+            foreach (var other in poles)
+            {
+                if (other.X < pole.X || (other.X == pole.X && other.Y <= pole.Y)) continue;
+                Vector2I a = new(pole.X, pole.Y), b = new(other.X, other.Y);
+                if (a.DistanceTo(b) <= 6)
+                    DrawLine(from, new Vector2((other.X + 0.5f) * WorldRenderer.TileSize, (other.Y + 0.5f) * WorldRenderer.TileSize), new Color(0.55f, 0.78f, 0.82f, 0.30f), 2f);
+            }
+            foreach (var source in _simulation.Buildings.Values.Where(x => x.Type == BuildingType.SolarPanel || x.Type == BuildingType.BurnerGenerator))
+            {
+                Vector2I a = new(pole.X, pole.Y), b = new(source.X, source.Y);
+                if (a.DistanceTo(b) <= 6)
+                    DrawLine(from, new Vector2((source.X + 0.5f) * WorldRenderer.TileSize, (source.Y + 0.5f) * WorldRenderer.TileSize), new Color(0.82f, 0.72f, 0.42f, 0.28f), 1.5f);
+            }
+        }
+
         // Show each placed miner's full 5x5 mining footprint.
         foreach (var miner in _simulation.Buildings.Values)
             if (miner.Type == BuildingType.Miner)

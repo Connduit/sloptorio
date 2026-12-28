@@ -13,11 +13,14 @@ public partial class Main : Node2D
     private FactorySimulation _factory = null!;
     private PlayerCharacter _player = null!;
     private Label _status = null!;
+    private PanelContainer _toastPanel = null!;
+    private Label _toastLabel = null!;
+    private float _toastRemaining;
     private Control _popup = null!;
     private VBoxContainer _popupContent = null!;
     private string _openMenu = "";
     private BuildingType _selected = BuildingType.Miner;
-    private bool _placing = true;
+    private bool _placing = false;
     private bool _rightDragging;
     private bool _rightMoved;
     private Vector2I _lastHoveredTile;
@@ -59,6 +62,24 @@ public partial class Main : Node2D
         var save = UiButton("Save", SaveFactory); topRow.AddChild(save);
         var load = UiButton("Load", LoadFactory); topRow.AddChild(load);
 
+        // Compact temporary feedback area in the upper-right corner.
+        _toastPanel = new PanelContainer
+        {
+            Visible = false,
+            AnchorLeft = 1,
+            AnchorRight = 1,
+            OffsetLeft = -326,
+            OffsetRight = -14,
+            OffsetTop = 14,
+            OffsetBottom = 62,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        _toastPanel.AddThemeStyleboxOverride("panel", PanelStyle("#18252be8", "#78918a", 10));
+        layer.AddChild(_toastPanel);
+        _toastLabel = UiLabel("", 12, "#e3ebe6");
+        _toastLabel.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        _toastPanel.AddChild(_toastLabel);
+
         var dock = new PanelContainer(); dock.SetAnchorsPreset(Control.LayoutPreset.BottomWide); dock.OffsetLeft = 12; dock.OffsetRight = -12; dock.OffsetTop = -76; dock.OffsetBottom = -12;
         dock.AddThemeStyleboxOverride("panel", PanelStyle("#18252bf2", "#526b68", 14)); layer.AddChild(dock);
         var dockRow = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.Center }; dockRow.AddThemeConstantOverride("separation", 8); dock.AddChild(dockRow);
@@ -67,13 +88,13 @@ public partial class Main : Node2D
         dockRow.AddChild(UiButton("RESEARCH", () => OpenMenu("research")));
         dockRow.AddChild(UiButton("CRAFT", () => OpenMenu("craft")));
         dockRow.AddChild(UiButton("ROTATE  R", () => _factory.RotatePreview()));
-        dockRow.AddChild(UiButton("INSPECT  E", () => { _placing = false; ShowToast("Inspect mode"); }));
+        dockRow.AddChild(UiButton("INSPECT  E", () => { _placing = false; _factory.ClearPreview(); ShowToast("Inspect mode"); }));
         dockRow.AddChild(UiButton("CLOSE  Esc", () => CloseMenu()));
 
-        _popup = new PanelContainer { Visible = false, Position = new Vector2(14, 76), CustomMinimumSize = new Vector2(370, 420), Size = new Vector2(370, 420) };
-        _popup.AddThemeStyleboxOverride("panel", PanelStyle("#172329f5", "#78918a", 14)); layer.AddChild(_popup);
-        var scroll = new ScrollContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
-        _popup.AddChild(scroll); _popupContent = new VBoxContainer(); _popupContent.AddThemeConstantOverride("separation", 8); scroll.AddChild(_popupContent);
+        _popup = new PanelContainer { Visible = false, Position = new Vector2(16, 76), CustomMinimumSize = new Vector2(430, 500), Size = new Vector2(430, 500) };
+        _popup.AddThemeStyleboxOverride("panel", PanelStyle("#172329f8", "#78918a", 14)); layer.AddChild(_popup);
+        var scroll = new ScrollContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
+        _popup.AddChild(scroll); _popupContent = new VBoxContainer(); _popupContent.AddThemeConstantOverride("separation", 12); _popupContent.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; scroll.AddChild(_popupContent);
 
         // Touch-friendly directional pad. Keyboard controls remain available on desktop.
         var pad = new GridContainer { Columns = 3 }; pad.SetAnchorsPreset(Control.LayoutPreset.BottomLeft); pad.Position = new Vector2(18, -194); pad.AddThemeConstantOverride("h_separation", 4); pad.AddThemeConstantOverride("v_separation", 4); layer.AddChild(pad);
@@ -92,13 +113,15 @@ public partial class Main : Node2D
     private static StyleBoxFlat PanelStyle(string bg, string border, int radius)
     {
         var s = new StyleBoxFlat { BgColor = new Color(bg), BorderColor = new Color(border), BorderWidthBottom = 1, BorderWidthTop = 1, BorderWidthLeft = 1, BorderWidthRight = 1, CornerRadiusTopLeft = radius, CornerRadiusTopRight = radius, CornerRadiusBottomLeft = radius, CornerRadiusBottomRight = radius };
-        s.ContentMarginLeft = 12; s.ContentMarginRight = 12; s.ContentMarginTop = 8; s.ContentMarginBottom = 8; return s;
+        s.ContentMarginLeft = 12; s.ContentMarginRight = 12; s.ContentMarginTop = 9; s.ContentMarginBottom = 9; return s;
     }
     private static Label UiLabel(string text, int size, string color) { var l = new Label { Text = text }; l.AddThemeFontSizeOverride("font_size", size); l.AddThemeColorOverride("font_color", new Color(color)); return l; }
     private static Button UiButton(string text, Action action, bool accent = false)
     {
         var b = new Button { Text = text, CustomMinimumSize = new Vector2(92, 42), FocusMode = Control.FocusModeEnum.None };
         b.AddThemeFontSizeOverride("font_size", 12); b.AddThemeColorOverride("font_color", accent ? new Color("#172329") : new Color("#e3ebe6"));
+        b.AddThemeColorOverride("font_hover_color", accent ? new Color("#172329") : new Color("#ffffff"));
+        b.AddThemeColorOverride("font_disabled_color", new Color("#718078"));
         var normal = PanelStyle(accent ? "#e0bd62" : "#2b3d42", accent ? "#f2d98d" : "#60766f", 8); b.AddThemeStyleboxOverride("normal", normal);
         b.AddThemeStyleboxOverride("hover", PanelStyle(accent ? "#f0d17b" : "#3b5358", "#d8bd79", 8));
         b.Pressed += action; return b;
@@ -107,7 +130,7 @@ public partial class Main : Node2D
     private void OpenMenu(string menu)
     {
         if (_openMenu == menu) { CloseMenu(); return; }
-        _openMenu = menu; _popup.Visible = true; _placing = menu == "build"; PopulateMenu();
+        _openMenu = menu; _popup.Visible = true; _placing = false; _factory.ClearPreview(); PopulateMenu();
     }
     private void CloseMenu() { _openMenu = ""; if (_popup != null) _popup.Visible = false; }
     private void RefreshOpenMenu() { if (_popup != null && _popup.Visible && (_openMenu == "inventory" || _openMenu == "research" || _openMenu == "craft")) PopulateMenu(); UpdateStatus(); }
@@ -115,49 +138,105 @@ public partial class Main : Node2D
     private void PopulateMenu()
     {
         foreach (Node child in _popupContent.GetChildren()) child.QueueFree();
-        string heading = _openMenu switch { "build" => "BUILD EQUIPMENT", "inventory" => "INVENTORY", "research" => "RESEARCH & TECHNOLOGY", "craft" => "CRAFTING", _ => "" };
-        _popupContent.AddChild(UiLabel(heading, 18, "#e8c66b"));
-        _popupContent.AddChild(UiLabel(_factory.Status, 12, "#b8c9c0"));
+
+        string heading = _openMenu switch
+        {
+            "build" => "CONSTRUCTION",
+            "inventory" => "INVENTORY",
+            "research" => "RESEARCH",
+            "craft" => "HAND CRAFTING",
+            _ => ""
+        };
+        _popupContent.AddChild(UiLabel(heading, 19, "#f0d27f"));
+        _popupContent.AddChild(UiLabel(_openMenu switch
+        {
+            "build" => "Choose a machine to place in the world.",
+            "inventory" => "Items carried by your engineer.",
+            "research" => "Technology progress and unlocked capabilities.",
+            "craft" => "Recipes you can produce from your inventory.",
+            _ => _factory.Status
+        }, 12, "#aebfb7"));
+        _popupContent.AddChild(new HSeparator());
+
         if (_openMenu == "build")
         {
-            var grid = new GridContainer { Columns = 2 }; grid.AddThemeConstantOverride("h_separation", 8); grid.AddThemeConstantOverride("v_separation", 8); _popupContent.AddChild(grid);
+            var grid = new GridContainer { Columns = 2, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+            grid.AddThemeConstantOverride("h_separation", 9); grid.AddThemeConstantOverride("v_separation", 9); _popupContent.AddChild(grid);
             foreach (var d in BuildingCatalog.All.OrderBy(x => x.RequiredResearchTier).ThenBy(x => x.DisplayName))
             {
-                var button = UiButton($"{d.DisplayName}\n{CostText(d)}", () => { Select(d.Type); CloseMenu(); }); button.CustomMinimumSize = new Vector2(158, 58); button.TooltipText = $"{d.DisplayName} · {CostText(d)}"; grid.AddChild(button);
+                string requirement = d.RequiredResearchTier > _factory.ResearchLevel ? $"Requires technology T{d.RequiredResearchTier}" : CostText(d);
+                var button = UiButton($"{d.DisplayName}\n{requirement}", () => { Select(d.Type); CloseMenu(); });
+                button.CustomMinimumSize = new Vector2(185, 66);
+                button.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+                button.Alignment = HorizontalAlignment.Left;
+                button.AddThemeFontSizeOverride("font_size", 13);
+                button.Disabled = d.RequiredResearchTier > _factory.ResearchLevel;
+                button.TooltipText = $"{d.DisplayName} · {CostText(d)}";
+                grid.AddChild(button);
             }
+            _popupContent.AddChild(UiLabel("Select a machine to enter placement mode. Press E to return to inspection.", 11, "#8fa49a"));
         }
         else if (_openMenu == "inventory")
         {
-            _popupContent.AddChild(UiLabel($"{_factory.Inventory.Count} / {GameConfig.InventorySlotCount} item stacks", 13, "#c6d4cc"));
-            foreach (var item in Enum.GetValues<ItemType>().Where(i => i != ItemType.None).OrderBy(i => i))
-                if (_factory.Count(item) > 0) _popupContent.AddChild(UiLabel($"●  {ItemCatalog.Get(item).DisplayName}                                      {_factory.Count(item)}", 14, "#e3ebe6"));
-            if (_factory.Inventory.Count == 0) _popupContent.AddChild(UiLabel("Your inventory is empty.", 13, "#a9b9b0"));
-            _popupContent.AddChild(UiLabel("Q drops 10 items of the first available stack at your feet.", 11, "#91a69c"));
+            int used = _factory.Inventory.Count;
+            _popupContent.AddChild(UiLabel($"{used} / {GameConfig.InventorySlotCount} slots used", 13, "#d8e2dc"));
+            var grid = new GridContainer { Columns = 4, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+            grid.AddThemeConstantOverride("h_separation", 7); grid.AddThemeConstantOverride("v_separation", 7); _popupContent.AddChild(grid);
+            var items = Enum.GetValues<ItemType>().Where(i => i != ItemType.None).OrderBy(i => i).ToArray();
+            foreach (var item in items)
+            {
+                int count = _factory.Count(item);
+                if (count <= 0) continue;
+                var slot = new PanelContainer { CustomMinimumSize = new Vector2(84, 62), SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+                slot.AddThemeStyleboxOverride("panel", PanelStyle("#26383b", "#536e67", 7));
+                var content = new VBoxContainer(); content.AddThemeConstantOverride("separation", 2); slot.AddChild(content);
+                var name = UiLabel(ItemCatalog.Get(item).DisplayName, 10, "#dce7df"); name.AutowrapMode = TextServer.AutowrapMode.WordSmart; content.AddChild(name);
+                content.AddChild(UiLabel(count.ToString(), 16, "#f0d27f"));
+                grid.AddChild(slot);
+            }
+            if (used == 0) _popupContent.AddChild(UiLabel("Your inventory is empty. Collect items from the ground or machine outputs.", 13, "#b8c8bf"));
+            _popupContent.AddChild(UiLabel("Q drops 10 items from the first available stack at your feet.", 11, "#8fa49a"));
         }
         else if (_openMenu == "research")
         {
-            _popupContent.AddChild(UiLabel($"Current technology tier: {_factory.ResearchLevel}", 15, "#e3ebe6"));
-            _popupContent.AddChild(UiLabel($"Research points: {_factory.ResearchPoints} / 5", 14, "#c6d4cc"));
-            var bar = new ProgressBar { MinValue = 0, MaxValue = 5, Value = _factory.ResearchPoints, ShowPercentage = false, CustomMinimumSize = new Vector2(300, 18) }; _popupContent.AddChild(bar);
-            _popupContent.AddChild(UiLabel("Build a lab and supply science packs to generate research progress.", 12, "#a9b9b0"));
-            string[] tiers = { "Tier 1 · Basic automation · Splitters and solar power", "Tier 2 · Chemical processing · Underground belts and oil refinery", "Tier 3 · Advanced manufacturing · Engines, batteries, processing units, railways and defenses", "Tier 4 · Rocket engineering · Rocket parts and launch systems" };
+            var summary = new PanelContainer(); summary.AddThemeStyleboxOverride("panel", PanelStyle("#26383b", "#647d70", 9)); _popupContent.AddChild(summary);
+            var summaryContent = new VBoxContainer(); summaryContent.AddThemeConstantOverride("separation", 5); summary.AddChild(summaryContent);
+            summaryContent.AddChild(UiLabel($"TECHNOLOGY TIER  {_factory.ResearchLevel}", 15, "#f0d27f"));
+            summaryContent.AddChild(UiLabel($"Research points  {_factory.ResearchPoints} / 5", 12, "#dce7df"));
+            var bar = new ProgressBar { MinValue = 0, MaxValue = 5, Value = _factory.ResearchPoints, ShowPercentage = false, CustomMinimumSize = new Vector2(340, 15), SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+            summaryContent.AddChild(bar);
+            summaryContent.AddChild(UiLabel("Build a lab and supply science packs to advance research.", 11, "#aebfb7"));
+            string[] tiers =
+            {
+                "Basic automation · Splitters and solar power",
+                "Chemical processing · Underground belts and oil refinery",
+                "Advanced manufacturing · Engines, batteries, processing units, railways and defenses",
+                "Rocket engineering · Rocket parts and launch systems"
+            };
             for (int i = 0; i < tiers.Length; i++)
-                _popupContent.AddChild(UiLabel($"{(i < _factory.ResearchLevel ? "✓ " : "○ ")}{tiers[i]}", 13, i < _factory.ResearchLevel ? "#8fd1a4" : "#d8c58b"));
-            _popupContent.AddChild(UiLabel($"Lifetime items produced: {_factory.TotalItemsProduced}", 12, "#a9b9b0"));
+            {
+                bool complete = i < _factory.ResearchLevel;
+                var card = new PanelContainer(); card.AddThemeStyleboxOverride("panel", PanelStyle(complete ? "#203b32" : "#263238", complete ? "#56866c" : "#485e5c", 8)); _popupContent.AddChild(card);
+                var row = new VBoxContainer(); row.AddThemeConstantOverride("separation", 3); card.AddChild(row);
+                row.AddChild(UiLabel($"{(complete ? "UNLOCKED" : $"TIER {i + 1}")}", 10, complete ? "#91d5a5" : "#e0c77f"));
+                var detail = UiLabel(tiers[i], 12, "#dce7df"); detail.AutowrapMode = TextServer.AutowrapMode.WordSmart; row.AddChild(detail);
+            }
+            _popupContent.AddChild(UiLabel($"Lifetime items produced: {_factory.TotalItemsProduced}", 11, "#8fa49a"));
         }
         else if (_openMenu == "craft")
         {
-            _popupContent.AddChild(UiLabel("Hand crafting recipes", 14, "#c6d4cc"));
             foreach (var recipe in RecipeCatalog.All.Where(r => r.HandCraftable).OrderBy(r => r.RequiredResearchTier).ThenBy(r => r.Name))
             {
-                string ingredients = string.Join(" + ", recipe.Inputs.Select(x => $"{x.Value} {ItemCatalog.Get(x.Key).DisplayName}"));
+                string ingredients = string.Join("  +  ", recipe.Inputs.Select(x => $"{x.Value} {ItemCatalog.Get(x.Key).DisplayName}"));
                 bool available = recipe.RequiredResearchTier <= _factory.ResearchLevel && recipe.Inputs.All(x => _factory.Count(x.Key) >= x.Value);
-                var button = UiButton($"{recipe.Name}  ←  {ingredients}", () => { _factory.CraftRecipe(recipe.Name); PopulateMenu(); });
-                button.CustomMinimumSize = new Vector2(320, 48);
-                button.Disabled = !available;
-                _popupContent.AddChild(button);
+                var card = new PanelContainer(); card.AddThemeStyleboxOverride("panel", PanelStyle("#26383b", available ? "#688875" : "#46585a", 8)); _popupContent.AddChild(card);
+                var body = new VBoxContainer(); body.AddThemeConstantOverride("separation", 4); card.AddChild(body);
+                body.AddChild(UiLabel(recipe.Name, 13, "#f0d27f"));
+                var ingredientLabel = UiLabel(ingredients, 11, "#c2d0c8"); ingredientLabel.AutowrapMode = TextServer.AutowrapMode.WordSmart; body.AddChild(ingredientLabel);
+                var craft = UiButton($"CRAFT  ·  {recipe.OutputCount} {ItemCatalog.Get(recipe.Output).DisplayName}", () => { _factory.CraftRecipe(recipe.Name); PopulateMenu(); });
+                craft.CustomMinimumSize = new Vector2(0, 38); craft.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; craft.Disabled = !available; body.AddChild(craft);
             }
-            _popupContent.AddChild(UiLabel("Machines can also craft recipes automatically when supplied with ingredients and power.", 11, "#a9b9b0"));
+            _popupContent.AddChild(UiLabel("Machines can craft automatically when supplied with ingredients and power.", 11, "#8fa49a"));
         }
     }
 
@@ -183,6 +262,13 @@ public partial class Main : Node2D
         _factory.SetPlayerPosition(_player.Position);
         _factory.Simulate(delta);
         UpdateStatus();
+
+        if (_toastRemaining > 0)
+        {
+            _toastRemaining -= (float)delta;
+            if (_toastRemaining <= 0 && _toastPanel != null)
+                _toastPanel.Visible = false;
+        }
     }
 
     private void MovePlayer(Vector2 direction, double delta)
@@ -261,7 +347,15 @@ public partial class Main : Node2D
         if (_status == null) return;
         _status.Text = $"{_factory.BuildingCount} buildings  ·  T{_factory.ResearchLevel}  ·  Power {_factory.PowerConsumed}/{_factory.PowerGenerated}  ·  Enemies {_factory.Enemies.Count}  ·  Iron {_factory.Count(ItemType.IronPlate)}";
     }
-    private void ShowToast(string message) { /* Feedback toast removed; status remains in the main HUD. */ }
+    private void ShowToast(string message)
+    {
+        if (_toastPanel == null || _toastLabel == null || string.IsNullOrWhiteSpace(message))
+            return;
+
+        _toastLabel.Text = message;
+        _toastPanel.Visible = true;
+        _toastRemaining = 2.8f;
+    }
 
     // Keyboard shortcuts are handled in _Input rather than _UnhandledInput.
     // Godot GUI Controls can mark key events as handled before they reach
@@ -340,25 +434,29 @@ public partial class Main : Node2D
         }
         if (e is InputEventMouseMotion motion)
         {
-            if (!(_popup?.Visible ?? false)) { Vector2 world = GetViewport().GetCanvasTransform().AffineInverse() * motion.Position; _lastHoveredTile = WorldRenderer.WorldToTile(world); _factory.SetPreview(_lastHoveredTile, _selected); }
-            if (_rightDragging && motion.Relative.Length() > 1.5f) _rightMoved = true;
+            if (!(_popup?.Visible ?? false) && _placing) { Vector2 world = GetViewport().GetCanvasTransform().AffineInverse() * motion.Position; _lastHoveredTile = WorldRenderer.WorldToTile(world); _factory.SetPreview(_lastHoveredTile, _selected); }
+            if (_rightDragging && motion.Relative.Length() > 1.5f)
+            {
+                _rightMoved = true;
+                _camera.Position -= motion.Relative / Math.Max(0.01f, _zoom);
+            }
         }
         if (e is InputEventMagnifyGesture magnify) Zoom(magnify.Factor);
         if (e is InputEventScreenTouch t) { if (!t.Pressed && !(_popup?.Visible ?? false)) { Vector2 w = GetViewport().GetCanvasTransform().AffineInverse() * t.Position; HandleTile(WorldRenderer.WorldToTile(w), true); } }
-        if (e is InputEventScreenDrag drag && !(_popup?.Visible ?? false)) { Vector2 w = GetViewport().GetCanvasTransform().AffineInverse() * drag.Position; _lastHoveredTile = WorldRenderer.WorldToTile(w); _factory.SetPreview(_lastHoveredTile, _selected); }
+        if (e is InputEventScreenDrag drag && !(_popup?.Visible ?? false) && _placing) { Vector2 w = GetViewport().GetCanvasTransform().AffineInverse() * drag.Position; _lastHoveredTile = WorldRenderer.WorldToTile(w); _factory.SetPreview(_lastHoveredTile, _selected); }
     }
 
     private void HandleWorldClick(Vector2 screen, bool place) { Vector2 world = GetViewport().GetCanvasTransform().AffineInverse() * screen; HandleTile(WorldRenderer.WorldToTile(world), place); }
     private void HandleTile(Vector2I tile, bool place)
     {
-        _lastHoveredTile = tile; _factory.SetPreview(tile, _selected);
+        _lastHoveredTile = tile; if (_placing) _factory.SetPreview(tile, _selected);
         Vector2 tileCenter = new((tile.X + 0.5f) * WorldRenderer.TileSize, (tile.Y + 0.5f) * WorldRenderer.TileSize);
         if (_player.Position.DistanceTo(tileCenter) > BuildRange) { ShowToast("Too far away — move closer."); return; }
         if (!place) { _factory.Remove(tile); return; }
         if (_placing) _factory.Place(tile, _selected); else _factory.Interact(tile);
         ShowToast(_factory.Status);
     }
-    private void Select(BuildingType type) { _selected = type; _placing = true; ShowToast($"Selected {BuildingCatalog.Get(type).DisplayName}"); }
+    private void Select(BuildingType type) { _selected = type; _placing = true; _factory.SetPreview(_lastHoveredTile, _selected); ShowToast($"Selected {BuildingCatalog.Get(type).DisplayName}"); }
     private void Zoom(float factor) { _zoom = Mathf.Clamp(_zoom * factor, .65f, 3.5f); _camera.Zoom = new Vector2(_zoom, _zoom); }
     private void SaveFactory() { using var f = Godot.FileAccess.Open(GameConfig.SavePath, Godot.FileAccess.ModeFlags.Write); if (f == null) return; f.StoreString(JsonSerializer.Serialize(_factory.Export(), JsonOptions)); ShowToast("Factory saved"); }
     private void LoadFactory() { if (!Godot.FileAccess.FileExists(GameConfig.SavePath)) { ShowToast("No save file found"); return; } using var f = Godot.FileAccess.Open(GameConfig.SavePath, Godot.FileAccess.ModeFlags.Read); if (f == null) return; try { var d = JsonSerializer.Deserialize<FactorySaveData>(f.GetAsText(), JsonOptions); if (d != null && !_factory.Import(d)) GD.PushWarning(_factory.Status); ShowToast(_factory.Status); } catch (Exception ex) { GD.PushWarning($"Save load failed: {ex.Message}"); ShowToast("Could not load save"); } }
