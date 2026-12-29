@@ -55,6 +55,15 @@ public sealed class ResourceNodeState
     public int Remaining { get; set; }
 }
 
+public sealed class TreeNodeState
+{
+    public int X { get; set; }
+    public int Y { get; set; }
+    public int HitsRemaining { get; set; }
+    public float FallProgress { get; set; }
+    public bool IsFalling { get; set; }
+}
+
 public sealed class EnemyState
 {
     public float X { get; set; }
@@ -82,6 +91,7 @@ public sealed class FactorySaveData
 {
     public List<BuildingState> Buildings { get; set; } = new();
     public List<ResourceNodeState> ResourceNodes { get; set; } = new();
+    public List<TreeNodeState> TreeNodes { get; set; } = new();
     public List<DroppedStackState> DroppedItems { get; set; } = new();
     public Dictionary<ItemType, int> Inventory { get; set; } = new();
     public int ResearchPoints { get; set; }
@@ -92,6 +102,11 @@ public sealed class FactorySaveData
     public List<EnemyState> Enemies { get; set; } = new();
     public TrainState Train { get; set; } = new();
     public double EnemySpawnTimer { get; set; }
+    public bool RocketLaunchActive { get; set; }
+    public double RocketLaunchProgress { get; set; }
+    public int RocketLaunchX { get; set; }
+    public int RocketLaunchY { get; set; }
+    public int RocketsLaunched { get; set; }
 }
 
 public partial class FactorySimulation : Node
@@ -100,6 +115,9 @@ public partial class FactorySimulation : Node
     private readonly Dictionary<ItemType, int> _inventory = new();
     private readonly Dictionary<Vector2I, Dictionary<ItemType, int>> _droppedItems = new();
     private readonly Dictionary<Vector2I, int> _resourceAmounts = new();
+    private readonly Dictionary<Vector2I, int> _treeHitsRemaining = new();
+    private readonly Dictionary<Vector2I, float> _treeFallProgress = new();
+    private readonly Dictionary<Vector2I, float> _treeHitFlash = new();
     private readonly List<EnemyState> _enemies = new();
     private readonly TrainState _train = new();
     private Vector2 _playerPosition;
@@ -109,6 +127,11 @@ public partial class FactorySimulation : Node
     private int _researchPoints;
     private int _researchLevel;
     private long _totalItemsProduced;
+    private bool _rocketLaunchActive;
+    private double _rocketLaunchProgress;
+    private Vector2I _rocketLaunchTile;
+    private int _rocketsLaunched;
+    private const double RocketLaunchDurationSeconds = 18.0;
     private int _powerGenerated;
     private int _powerConsumed;
     // Per-source allocation prevents disconnected generators from powering unrelated networks.
@@ -130,20 +153,24 @@ public partial class FactorySimulation : Node
     public IReadOnlyDictionary<Vector2I, Dictionary<ItemType, int>> DroppedItems => _droppedItems;
     public IReadOnlyList<EnemyState> Enemies => _enemies;
     public TrainState Train => _train;
+    public bool RocketLaunchActive => _rocketLaunchActive;
+    public double RocketLaunchProgress => _rocketLaunchActive ? _rocketLaunchProgress : 0;
+    public double RocketLaunchProgressRatio => _rocketLaunchActive ? Math.Clamp(_rocketLaunchProgress / RocketLaunchDurationSeconds, 0, 1) : 0;
+    public Vector2I RocketLaunchTile => _rocketLaunchTile;
+    public int RocketsLaunched => _rocketsLaunched;
+    public bool VictoryAchieved => _rocketsLaunched > 0;
     public void SetPlayerPosition(Vector2 position) => _playerPosition = position;
     public event Action? StateChanged;
+    public event Action? TerrainChanged;
+    public event Action? RocketLaunched;
     public Vector2I PreviewTile => _previewTile;
     public BuildingType PreviewType => _previewType;
     public bool HasPreview => _hasPreview;
 
     public override void _Ready()
     {
-        // A small starter kit makes the first factory buildable without a separate tutorial.
-        Add(ItemType.IronPlate, GameConfig.StartingIronPlates);
-        Add(ItemType.Stone, GameConfig.StartingStone);
-        Add(ItemType.Coal, GameConfig.StartingCoal);
-        Add(ItemType.Wood, GameConfig.StartingWood);
-        Add(ItemType.Gear, GameConfig.StartingGears);
+        // New games begin with no raw materials or crafted components.
+        // The axe and pickaxe are permanent hand tools controlled by the HUD.
     }
 
     public void SetPreview(Vector2I tile, BuildingType type) { _previewTile = tile; _previewType = type; _hasPreview = true; StateChanged?.Invoke(); }
@@ -171,6 +198,9 @@ public partial class FactorySimulation : Node
 
     public void Simulate(double delta)
     {
+        // Tree reactions are presentation-time animations, so they update at
+        // frame rate rather than the slower factory simulation tick.
+        if (UpdateTreeAnimations(Math.Clamp(delta, 0, 0.1))) TerrainChanged?.Invoke();
         _accumulator += Math.Min(delta, GameConfig.MaximumFrameDeltaSeconds);
         bool stepped = false;
         while (_accumulator >= GameConfig.SimulationTickSeconds)
@@ -184,6 +214,7 @@ public partial class FactorySimulation : Node
 
     private void Step(double dt)
     {
+        UpdateRocketLaunch(dt);
         UpdateElectricity(dt);
         UpdateEnemies(dt);
         UpdateTrain(dt);
@@ -193,7 +224,7 @@ public partial class FactorySimulation : Node
             switch (b.Type)
             {
                 case BuildingType.Miner:
-                    if (b.Timer >= 1.4 && b.Output < GameConfig.MachineInventoryCapacity)
+                    if (b.Timer >= 1.4 / MachineSpeedMultiplier(b) && b.Output < GameConfig.MachineInventoryCapacity)
                     {
                         b.Timer = 0;
                         ItemType item = b.Fuel > 0 ? FindNextResourceInMinerArea(b, b.Output > 0 ? b.OutputItem : ItemType.None) : ItemType.None;
@@ -204,7 +235,7 @@ public partial class FactorySimulation : Node
                     }
                     break;
                 case BuildingType.Furnace:
-                    if (b.Timer >= 2.4 && b.Fuel > 0 && TryGetFurnaceRecipe(b.InputItem, out ItemType furnaceOutput, out int furnaceInput, out int furnaceOutputCount) &&
+                    if (b.Timer >= 2.4 / MachineSpeedMultiplier(b) && b.Fuel > 0 && TryGetFurnaceRecipe(b.InputItem, out ItemType furnaceOutput, out int furnaceInput, out int furnaceOutputCount) &&
                         b.Input >= furnaceInput && CanAcceptOutput(b, furnaceOutput, furnaceOutputCount))
                     {
                         b.Timer = 0;
@@ -215,7 +246,7 @@ public partial class FactorySimulation : Node
                     break;
                 case BuildingType.Assembler:
                 case BuildingType.AdvancedAssembler:
-                    if (b.Timer >= (b.Type == BuildingType.AdvancedAssembler ? 1.0 : 2.0))
+                    if (b.Timer >= (b.Type == BuildingType.AdvancedAssembler ? 1.0 : 2.0) / MachineSpeedMultiplier(b))
                     {
                         RecipeDefinition? recipe = RecipeCatalog.FindMachineRecipe(b.MachineItems, _researchLevel);
                         int powerCost = b.Type == BuildingType.AdvancedAssembler ? 3 : 2;
@@ -238,11 +269,33 @@ public partial class FactorySimulation : Node
                 case BuildingType.SolarPanel: b.Energy = 100; break;
                 case BuildingType.Accumulator: break;
                 case BuildingType.Lab:
-                    if (b.Timer >= 5 && b.Input > 0 && _researchLevel < 5 && TryUsePower(b, 1))
+                    ItemType expectedScience = _researchLevel >= 4 ? ItemType.SpaceScience : ItemType.SciencePack;
+                    if (b.Timer >= 5 && b.Input > 0 && _researchLevel < 5 && b.InputItem == expectedScience && TryUsePower(b, 1))
                     {
-                        b.Timer = 0; b.Input--; _researchPoints++;
-                        if (_researchPoints >= 5) { _researchPoints = 0; _researchLevel++; Status = $"Research complete: tier {_researchLevel}"; }
+                        b.Timer = 0;
+                        b.Input--;
+                        _researchPoints++;
+                        if (b.Input <= 0) b.InputItem = ItemType.None;
+                        if (_researchPoints >= 5)
+                        {
+                            _researchPoints = 0;
+                            _researchLevel++;
+                            Status = _researchLevel == 5
+                                ? "Research complete: tier 5 · nuclear power and beacons unlocked"
+                                : $"Research complete: tier {_researchLevel}";
+                        }
                     }
+                    break;
+                case BuildingType.NuclearReactor:
+                    if (b.Fuel > 0 && b.Timer >= 45)
+                    {
+                        b.Timer = 0;
+                        b.Fuel--;
+                        if (b.Fuel == 0) b.FuelItem = ItemType.None;
+                    }
+                    break;
+                case BuildingType.Beacon:
+                    b.Enabled = TryUsePower(b, 2);
                     break;
                 case BuildingType.Pump:
                     if (b.Timer >= 1 && b.FluidAmount < 100 && TryUsePower(b, 1))
@@ -254,7 +307,7 @@ public partial class FactorySimulation : Node
                     }
                     break;
                 case BuildingType.OilRefinery:
-                    if (b.Timer >= 4 && b.Fluid == FluidType.CrudeOil && b.FluidAmount >= 20 && b.SecondaryFluidAmount <= 80 && TryUsePower(b, 3))
+                    if (b.Timer >= 4 / MachineSpeedMultiplier(b) && b.Fluid == FluidType.CrudeOil && b.FluidAmount >= 20 && b.SecondaryFluidAmount <= 80 && TryUsePower(b, 3))
                     {
                         b.Timer = 0; b.FluidAmount -= 20; b.SecondaryFluid = FluidType.PetroleumGas; b.SecondaryFluidAmount += 10;
                     }
@@ -262,7 +315,7 @@ public partial class FactorySimulation : Node
                 case BuildingType.ChemicalPlant:
                     bool hasGas = (b.Fluid == FluidType.PetroleumGas && b.FluidAmount >= 10) || (b.SecondaryFluid == FluidType.PetroleumGas && b.SecondaryFluidAmount >= 10);
                     bool hasWater = (b.Fluid == FluidType.Water && b.FluidAmount >= 10) || (b.SecondaryFluid == FluidType.Water && b.SecondaryFluidAmount >= 10);
-                    if (b.Timer >= 3 && hasGas && hasWater && b.Output < 8 && TryUsePower(b, 2))
+                    if (b.Timer >= 3 / MachineSpeedMultiplier(b) && hasGas && hasWater && b.Output < 8 && TryUsePower(b, 2))
                     {
                         b.Timer = 0;
                         if (b.Fluid == FluidType.PetroleumGas) b.FluidAmount -= 10; else b.SecondaryFluidAmount -= 10;
@@ -288,6 +341,92 @@ public partial class FactorySimulation : Node
             h ^= h >> 13; h *= 1274126177; h ^= h >> 16;
             return 1800 + (int)(h % 4201);
         }
+    }
+
+    private const int TreeHitsToChop = 3;
+    private const int WoodPerAxeHit = 2;
+    private const int ManualMiningYield = 2;
+
+    public bool IsTreePresent(Vector2I tile)
+    {
+        if (!WorldGenerator.HasTreeAt(tile.X, tile.Y)) return false;
+        if (_treeFallProgress.TryGetValue(tile, out float progress)) return progress < 1f;
+        return !_treeHitsRemaining.TryGetValue(tile, out int hits) || hits > 0;
+    }
+
+    public int TreeHitsRemaining(Vector2I tile) =>
+        _treeHitsRemaining.TryGetValue(tile, out int hits) ? Math.Clamp(hits, 0, TreeHitsToChop) : TreeHitsToChop;
+
+    public float TreeFallProgress(Vector2I tile) =>
+        _treeFallProgress.TryGetValue(tile, out float progress) ? Mathf.Clamp(progress, 0, 1) : 0f;
+
+    public bool TreeHitFlash(Vector2I tile) =>
+        _treeHitFlash.TryGetValue(tile, out float remaining) && remaining > 0;
+
+    public bool WasTreeChopped(Vector2I tile) =>
+        WorldGenerator.HasTreeAt(tile.X, tile.Y) && _treeHitsRemaining.TryGetValue(tile, out int hits) && hits <= 0 && !_treeFallProgress.ContainsKey(tile);
+
+    private int TreeHits(Vector2I tile) => TreeHitsRemaining(tile);
+
+    private bool UpdateTreeAnimations(double delta)
+    {
+        bool changed = false;
+        foreach (Vector2I tile in _treeHitFlash.Keys.ToArray())
+        {
+            float remaining = _treeHitFlash[tile] - (float)delta;
+            if (remaining <= 0) _treeHitFlash.Remove(tile); else _treeHitFlash[tile] = remaining;
+            changed = true;
+        }
+        foreach (Vector2I tile in _treeFallProgress.Keys.ToArray())
+        {
+            float progress = Math.Clamp(_treeFallProgress[tile] + (float)(delta / 0.85), 0f, 1f);
+            if (progress >= 1f)
+            {
+                _treeFallProgress.Remove(tile);
+                _treeHitsRemaining[tile] = 0;
+            }
+            else _treeFallProgress[tile] = progress;
+            changed = true;
+        }
+        return changed;
+    }
+
+    private float MachineSpeedMultiplier(BuildingState machine)
+    {
+        Vector2I position = new(machine.X, machine.Y);
+        bool boosted = _buildings.Values.Any(beacon => beacon.Type == BuildingType.Beacon && beacon.Enabled &&
+            position.DistanceTo(new Vector2I(beacon.X, beacon.Y)) <= 6);
+        return boosted ? 1.5f : 1f;
+    }
+
+    private void UpdateRocketLaunch(double delta)
+    {
+        if (!_rocketLaunchActive) return;
+        if (!_buildings.TryGetValue(_rocketLaunchTile, out var launchSilo) || launchSilo.Type != BuildingType.RocketSilo)
+        {
+            _rocketLaunchActive = false;
+            _rocketLaunchProgress = 0;
+            Status = "Rocket launch aborted · rocket silo is unavailable";
+            return;
+        }
+        _rocketLaunchProgress = Math.Min(RocketLaunchDurationSeconds, _rocketLaunchProgress + delta);
+        if (_rocketLaunchProgress < RocketLaunchDurationSeconds) return;
+
+        _rocketLaunchActive = false;
+        _rocketsLaunched++;
+        AddDroppedItem(_rocketLaunchTile, ItemType.SpaceScience, 10);
+        Status = _rocketsLaunched == 1
+            ? "ROCKET LAUNCHED! Victory achieved · 10 space science delivered beside the silo"
+            : $"Rocket launched · {_rocketsLaunched} total launches · 10 space science delivered";
+        RocketLaunched?.Invoke();
+    }
+
+    private void StartRocketLaunch(Vector2I siloTile)
+    {
+        _rocketLaunchTile = siloTile;
+        _rocketLaunchProgress = 0;
+        _rocketLaunchActive = true;
+        Status = "Rocket sequence started · keep the silo clear and wait for launch";
     }
 
     public int ResourceRemaining(Vector2I tile)
@@ -316,6 +455,7 @@ public partial class FactorySimulation : Node
         ResourceType.Coal => ItemType.Coal,
         ResourceType.Stone => ItemType.Stone,
         ResourceType.Oil => ItemType.Oil,
+        ResourceType.Uranium => ItemType.UraniumOre,
         _ => ItemType.None
     };
 
@@ -340,17 +480,35 @@ public partial class FactorySimulation : Node
         return ItemType.None;
     }
 
+    public static string BuildingCostDescription(BuildingDefinition d)
+    {
+        var parts = new List<string>();
+        if (d.IronPlateCost > 0) parts.Add($"{d.IronPlateCost} iron plates");
+        if (d.StoneCost > 0) parts.Add($"{d.StoneCost} stone");
+        if (d.GearCost > 0) parts.Add($"{d.GearCost} gears");
+        if (d.CoalCost > 0) parts.Add($"{d.CoalCost} coal");
+        if (d.SteelPlateCost > 0) parts.Add($"{d.SteelPlateCost} steel plates");
+        if (d.ProcessingUnitCost > 0) parts.Add($"{d.ProcessingUnitCost} processing units");
+        if (d.CircuitCost > 0) parts.Add($"{d.CircuitCost} circuits");
+        if (d.BatteryCost > 0) parts.Add($"{d.BatteryCost} batteries");
+        return parts.Count == 0 ? "Free" : string.Join(" · ", parts);
+    }
+
     public bool CanPlace(Vector2I tile, BuildingType type, out string reason)
     {
         if (_buildings.ContainsKey(tile)) { reason = "Tile occupied"; return false; }
+        if (IsTreePresent(tile)) { reason = "Clear this tree with your axe before building here"; return false; }
         BuildingDefinition definition = BuildingCatalog.Get(type);
         var (terrain, resource) = WorldGenerator.GetTile(tile.X, tile.Y);
         if (terrain == TerrainType.Water && !definition.RequiresWater && type != BuildingType.Pipe) { reason = "Cannot build on water"; return false; }
         if (definition.RequiresOre && !HasResourceInMinerArea(tile)) { reason = "No remaining ore in miner's 5x5 mining area"; return false; }
         if (definition.RequiresWater && terrain != TerrainType.Water && !(type == BuildingType.Pump && resource == ResourceType.Oil)) { reason = "Pumps require water or an oil deposit"; return false; }
         if (_researchLevel < definition.RequiredResearchTier) { reason = $"{definition.DisplayName} requires tier {definition.RequiredResearchTier}"; return false; }
-        if (Count(ItemType.IronPlate) < definition.IronPlateCost || Count(ItemType.Stone) < definition.StoneCost || Count(ItemType.Gear) < definition.GearCost || Count(ItemType.Coal) < definition.CoalCost)
-        { reason = $"Need {definition.IronPlateCost} iron plates, {definition.StoneCost} stone, {definition.GearCost} gears and {definition.CoalCost} coal"; return false; }
+        if (Count(ItemType.IronPlate) < definition.IronPlateCost || Count(ItemType.Stone) < definition.StoneCost ||
+            Count(ItemType.Gear) < definition.GearCost || Count(ItemType.Coal) < definition.CoalCost ||
+            Count(ItemType.SteelPlate) < definition.SteelPlateCost || Count(ItemType.ProcessingUnit) < definition.ProcessingUnitCost ||
+            Count(ItemType.Circuit) < definition.CircuitCost || Count(ItemType.Battery) < definition.BatteryCost)
+        { reason = $"Insufficient construction materials for {definition.DisplayName}: {BuildingCostDescription(definition)}"; return false; }
         reason = "Ready to build"; return true;
     }
 
@@ -360,6 +518,8 @@ public partial class FactorySimulation : Node
         BuildingDefinition definition = BuildingCatalog.Get(type);
         Take(ItemType.IronPlate, definition.IronPlateCost); Take(ItemType.Stone, definition.StoneCost);
         Take(ItemType.Gear, definition.GearCost); Take(ItemType.Coal, definition.CoalCost);
+        Take(ItemType.SteelPlate, definition.SteelPlateCost); Take(ItemType.ProcessingUnit, definition.ProcessingUnitCost);
+        Take(ItemType.Circuit, definition.CircuitCost); Take(ItemType.Battery, definition.BatteryCost);
         var building = new BuildingState { X = tile.X, Y = tile.Y, Type = type, Rotation = _rotation };
         if (type == BuildingType.UndergroundBelt)
         {
@@ -386,6 +546,12 @@ public partial class FactorySimulation : Node
     }
     public void Remove(Vector2I tile)
     {
+        if (_rocketLaunchActive && tile == _rocketLaunchTile)
+        {
+            Status = "Cannot dismantle the rocket silo during a launch sequence";
+            StateChanged?.Invoke();
+            return;
+        }
         if (!_buildings.TryGetValue(tile, out var building)) return;
         _buildings.Remove(tile);
         // Never silently destroy machine contents when dismantling equipment.
@@ -424,7 +590,86 @@ public partial class FactorySimulation : Node
         return _inventory.Where(pair => pair.Value > 0).Select(pair => pair.Key).FirstOrDefault();
     }
 
-    public void Interact(Vector2I tile)
+    private bool TryGatherByHand(Vector2I tile, HandTool tool)
+    {
+        Vector2 center = new((tile.X + 0.5f) * WorldRenderer.TileSize, (tile.Y + 0.5f) * WorldRenderer.TileSize);
+        if (_playerPosition.DistanceTo(center) > WorldRenderer.TileSize * 1.75f)
+        {
+            Status = "Move closer to gather resources by hand";
+            return true;
+        }
+
+        if (IsTreePresent(tile))
+        {
+            if (_treeFallProgress.ContainsKey(tile))
+            {
+                Status = "Tree is falling — wait for it to hit the ground";
+                return true;
+            }
+            if (tool != HandTool.Axe)
+            {
+                Status = "Select your axe (X) to chop trees";
+                return true;
+            }
+
+            int acceptedWood = Add(ItemType.Wood, WoodPerAxeHit);
+            if (acceptedWood <= 0)
+            {
+                Status = "Inventory full — make room before chopping";
+                return true;
+            }
+
+            int hits = Math.Max(0, TreeHits(tile) - 1);
+            _treeHitsRemaining[tile] = hits;
+            if (hits > 0) _treeHitFlash[tile] = 0.18f;
+            else
+            {
+                _treeHitFlash.Remove(tile);
+                _treeFallProgress[tile] = 0f;
+            }
+            Status = hits > 0
+                ? $"Axe hit · +{acceptedWood} wood · tree weakened ({hits} hits left)"
+                : $"Tree felled · +{acceptedWood} wood · falling";
+            TerrainChanged?.Invoke();
+            StateChanged?.Invoke();
+            return true;
+        }
+
+        ResourceType resource = WorldGenerator.GetTile(tile.X, tile.Y).Resource;
+        if (resource == ResourceType.None) return false;
+        if (tool != HandTool.Pickaxe)
+        {
+            Status = "Select your pickaxe (V) to mine resource deposits";
+            return true;
+        }
+        if (resource == ResourceType.Oil)
+        {
+            Status = "Oil deposits must be extracted with a pump";
+            return true;
+        }
+
+        ItemType item = ResourceToItem(resource);
+        int available = ResourceRemaining(tile);
+        if (available <= 0)
+        {
+            Status = $"This {resource.ToString().ToLowerInvariant()} deposit is depleted";
+            return true;
+        }
+
+        int requested = Math.Min(ManualMiningYield, available);
+        int collected = Add(item, requested);
+        if (collected <= 0)
+        {
+            Status = "Inventory full — make room before mining";
+            return true;
+        }
+        _resourceAmounts[tile] = available - collected;
+        Status = $"Mined {collected} {ItemCatalog.Get(item).DisplayName} · {available - collected} left in this deposit";
+        StateChanged?.Invoke();
+        return true;
+    }
+
+    public void Interact(Vector2I tile, HandTool tool)
     {
         if (_droppedItems.TryGetValue(tile, out var groundStacks))
         {
@@ -439,9 +684,11 @@ public partial class FactorySimulation : Node
             if (groundStacks.Count == 0) _droppedItems.Remove(tile);
             if (pickedUp) { StateChanged?.Invoke(); return; }
         }
-        if(!_buildings.TryGetValue(tile,out var b))
+        if (!_buildings.TryGetValue(tile, out var b))
         {
-            Status=$"{WorldRenderer.GetTileDescription(tile)} at {tile}"; return;
+            if (TryGatherByHand(tile, tool)) return;
+            Status = $"{WorldRenderer.GetTileDescription(tile)} at {tile}";
+            return;
         }
         if (b.Output > 0 && b.OutputItem != ItemType.None)
         {
@@ -463,8 +710,21 @@ public partial class FactorySimulation : Node
                 if (b.Input < GameConfig.MachineInventoryCapacity && (b.Input == 0 || b.InputItem == ItemType.IronOre) && Take(ItemType.IronOre)) { b.Input++; b.InputItem=ItemType.IronOre; Status="Loaded iron ore"; }
                 else if (b.Input < GameConfig.MachineInventoryCapacity && (b.Input == 0 || b.InputItem == ItemType.CopperOre) && Take(ItemType.CopperOre)) { b.Input++; b.InputItem=ItemType.CopperOre; Status="Loaded copper ore"; }
                 else if (b.Input < GameConfig.MachineInventoryCapacity && (b.Input == 0 || b.InputItem == ItemType.IronPlate) && Take(ItemType.IronPlate)) { b.Input++; b.InputItem=ItemType.IronPlate; Status="Loaded iron plate for steel"; }
-                else if (b.Fuel < GameConfig.MachineInventoryCapacity && (b.FuelItem == ItemType.None || b.FuelItem == ItemType.Coal) && Take(ItemType.Coal)) { b.Fuel++; b.FuelItem = ItemType.Coal; Status="Loaded furnace coal"; }
-                else Status=$"Furnace input {b.Input}, fuel {b.Fuel}, output {b.Output}"; break;
+                else if (b.Fuel < GameConfig.MachineInventoryCapacity)
+                {
+                    ItemType furnaceFuel = b.FuelItem != ItemType.None
+                        ? b.FuelItem
+                        : (Count(ItemType.Coal) > 0 ? ItemType.Coal : ItemType.Wood);
+                    if ((furnaceFuel == ItemType.Coal || furnaceFuel == ItemType.Wood) && Take(furnaceFuel))
+                    {
+                        b.Fuel++;
+                        b.FuelItem = furnaceFuel;
+                        Status = $"Loaded furnace {furnaceFuel}";
+                    }
+                    else Status = $"Furnace input {b.Input}, fuel {b.Fuel}, output {b.Output}";
+                }
+                else Status=$"Furnace input {b.Input}, fuel {b.Fuel}, output {b.Output}";
+                break;
             case BuildingType.Assembler:
             case BuildingType.AdvancedAssembler:
                 if (b.Input < GameConfig.MachineInventoryCapacity)
@@ -483,8 +743,45 @@ public partial class FactorySimulation : Node
                 Status = $"Inserter filter: {ItemCatalog.Get(b.FilterItem).DisplayName}";
                 break;
             case BuildingType.BurnerGenerator: if(b.Fuel<GameConfig.MachineInventoryCapacity && (b.FuelItem == ItemType.None || b.FuelItem == ItemType.Coal) && Take(ItemType.Coal)) { b.Fuel++; b.FuelItem = ItemType.Coal; Status="Generator fueled"; } else Status=$"Generator fuel {b.Fuel}"; break;
-            case BuildingType.Lab: if(b.Input<GameConfig.MachineInventoryCapacity && Take(ItemType.SciencePack)) { b.Input++; Status="Science pack inserted"; } else Status=$"Lab science {b.Input}/5"; break;
+            case BuildingType.Lab:
+                ItemType requiredScience = _researchLevel >= 4 ? ItemType.SpaceScience : ItemType.SciencePack;
+                // Return stale science when the required tier changes, and
+                // let the player reclaim any leftover space science after T5.
+                if (b.Input > 0 && (_researchLevel >= 5 || b.InputItem != requiredScience))
+                {
+                    ItemType storedScience = b.InputItem;
+                    int returned = Add(storedScience, b.Input);
+                    b.Input -= returned;
+                    if (b.Input == 0) b.InputItem = ItemType.None;
+                    Status = returned > 0
+                        ? $"Returned {returned} {ItemCatalog.Get(storedScience).DisplayName} from lab"
+                        : "Inventory full — cannot unload lab input";
+                }
+                else if (_researchLevel >= 5)
+                    Status = "All research complete · this lab no longer needs science";
+                else if (b.Input < GameConfig.MachineInventoryCapacity && (b.Input == 0 || b.InputItem == requiredScience) && Take(requiredScience))
+                {
+                    b.Input++;
+                    b.InputItem = requiredScience;
+                    Status = $"Inserted {ItemCatalog.Get(requiredScience).DisplayName} · lab input {b.Input}";
+                }
+                else Status = _researchLevel >= 4
+                    ? $"Tier 5 requires space science · lab input {b.Input}"
+                    : $"Lab needs science packs · input {b.Input}";
+                break;
             case BuildingType.Turret: if (b.Fuel < GameConfig.MachineInventoryCapacity && Take(ItemType.Ammo, 1)) { b.Fuel++; b.FuelItem = ItemType.Ammo; Status = $"Turret ammunition {b.Fuel}"; } else Status = $"Turret ammunition {b.Fuel}/{GameConfig.MachineInventoryCapacity}"; break;
+            case BuildingType.NuclearReactor:
+                if (b.Fuel < GameConfig.MachineInventoryCapacity && (b.FuelItem == ItemType.None || b.FuelItem == ItemType.UraniumFuel) && Take(ItemType.UraniumFuel))
+                {
+                    b.Fuel++;
+                    b.FuelItem = ItemType.UraniumFuel;
+                    Status = $"Uranium fuel cell loaded · reactor fuel {b.Fuel}";
+                }
+                else Status = b.Fuel > 0 ? $"Nuclear reactor online · {b.Fuel} fuel cells" : "Nuclear reactor needs uranium fuel cells";
+                break;
+            case BuildingType.Beacon:
+                Status = b.Enabled ? "Beacon active · nearby machines run 50% faster" : "Beacon needs a powered electrical network";
+                break;
             case BuildingType.TrainStation:
                 if (!_train.Active && _train.Cargo.Count > 0)
                 {
@@ -527,7 +824,15 @@ public partial class FactorySimulation : Node
                 }
                 else Status = "Storage is empty";
                 break;
-            case BuildingType.RocketSilo: if(Take(ItemType.RocketPart,100)) { Status="ROCKET LAUNCHED! You completed Foundry."; } else Status="Rocket needs 100 rocket parts"; break;
+            case BuildingType.RocketSilo:
+                if (_rocketLaunchActive)
+                    Status = $"Rocket launch in progress · {_rocketLaunchProgress:0}/{RocketLaunchDurationSeconds:0} seconds";
+                else if (Count(ItemType.RocketPart) < 100 || Count(ItemType.Satellite) < 1)
+                    Status = $"Rocket silo needs 100 rocket parts and 1 satellite · parts {Count(ItemType.RocketPart)}/100 · satellites {Count(ItemType.Satellite)}/1";
+                else if (Take(ItemType.RocketPart, 100) && Take(ItemType.Satellite, 1))
+                    StartRocketLaunch(new Vector2I(b.X, b.Y));
+                else Status = "Could not load the rocket payload";
+                break;
             default:
                 if (b.Output > 0)
                 {
@@ -574,9 +879,11 @@ public partial class FactorySimulation : Node
 
     public FactorySaveData Export()
     {
-        var d=new FactorySaveData{SaveVersion=GameConfig.SaveVersion,WorldSeed=WorldGenerator.Seed,ResearchLevel=_researchLevel,ResearchPoints=_researchPoints,TotalItemsProduced=_totalItemsProduced,Inventory=new Dictionary<ItemType,int>(_inventory), Train=new TrainState { X=_train.X, Y=_train.Y, Rotation=_train.Rotation, PreviousX=_train.PreviousX, PreviousY=_train.PreviousY, Timer=_train.Timer, Active=_train.Active, LastStationX=_train.LastStationX, LastStationY=_train.LastStationY, HasLastStation=_train.HasLastStation, Cargo=new Dictionary<ItemType,int>(_train.Cargo) }, EnemySpawnTimer=_enemySpawnTimer};
+        var d=new FactorySaveData{SaveVersion=GameConfig.SaveVersion,WorldSeed=WorldGenerator.Seed,ResearchLevel=_researchLevel,ResearchPoints=_researchPoints,TotalItemsProduced=_totalItemsProduced,Inventory=new Dictionary<ItemType,int>(_inventory), Train=new TrainState { X=_train.X, Y=_train.Y, Rotation=_train.Rotation, PreviousX=_train.PreviousX, PreviousY=_train.PreviousY, Timer=_train.Timer, Active=_train.Active, LastStationX=_train.LastStationX, LastStationY=_train.LastStationY, HasLastStation=_train.HasLastStation, Cargo=new Dictionary<ItemType,int>(_train.Cargo) }, EnemySpawnTimer=_enemySpawnTimer, RocketLaunchActive=_rocketLaunchActive, RocketLaunchProgress=_rocketLaunchProgress, RocketLaunchX=_rocketLaunchTile.X, RocketLaunchY=_rocketLaunchTile.Y, RocketsLaunched=_rocketsLaunched};
         foreach (var enemy in _enemies) d.Enemies.Add(new EnemyState { X=enemy.X, Y=enemy.Y, Health=enemy.Health, AttackTimer=enemy.AttackTimer });
         foreach (var node in _resourceAmounts) d.ResourceNodes.Add(new ResourceNodeState { X = node.Key.X, Y = node.Key.Y, Remaining = node.Value });
+        foreach (var tree in _treeHitsRemaining)
+            d.TreeNodes.Add(new TreeNodeState { X = tree.Key.X, Y = tree.Key.Y, HitsRemaining = tree.Value, FallProgress = _treeFallProgress.GetValueOrDefault(tree.Key), IsFalling = _treeFallProgress.ContainsKey(tree.Key) });
         foreach(var b in _buildings.Values) d.Buildings.Add(b);
         foreach (var cell in _droppedItems)
             foreach (var stack in cell.Value)
@@ -617,6 +924,11 @@ public partial class FactorySimulation : Node
             if (!Enum.IsDefined(building.FilterItem)) building.FilterItem = ItemType.None;
             if (!Enum.IsDefined(building.FuelItem)) building.FuelItem = ItemType.None;
             if (!Enum.IsDefined(building.InputItem)) building.InputItem = ItemType.None;
+            // Pre-Part-4 saves stored lab science as a count without recording
+            // its item type. Treat that buffered input as basic science packs.
+            if (d.SaveVersion < 7 && building.Type == BuildingType.Lab &&
+                building.Input > 0 && building.InputItem == ItemType.None)
+                building.InputItem = ItemType.SciencePack;
             if (!Enum.IsDefined(building.OutputItem)) building.OutputItem = ItemType.None;
             if (!Enum.IsDefined(building.BeltItem)) building.BeltItem = ItemType.None;
             if (building.Fuel == 0) building.FuelItem = ItemType.None;
@@ -673,6 +985,20 @@ public partial class FactorySimulation : Node
             foreach (var node in d.ResourceNodes)
                 if (node is not null && WorldGenerator.GetTile(node.X, node.Y).Resource != ResourceType.None)
                     _resourceAmounts[new Vector2I(node.X, node.Y)] = Math.Clamp(node.Remaining, 0, 100000);
+        _treeHitsRemaining.Clear();
+        _treeFallProgress.Clear();
+        _treeHitFlash.Clear();
+        if (d.TreeNodes is not null)
+            foreach (var tree in d.TreeNodes)
+            {
+                if (tree is null) continue;
+                var tile = new Vector2I(tree.X, tree.Y);
+                if (!WorldGenerator.HasTreeAt(tree.X, tree.Y)) continue;
+                int hits = Math.Clamp(tree.HitsRemaining, 0, TreeHitsToChop);
+                _treeHitsRemaining[tile] = hits;
+                float fall = float.IsFinite(tree.FallProgress) ? Math.Clamp(tree.FallProgress, 0f, 0.999f) : 0f;
+                if (d.SaveVersion >= 7 && tree.IsFalling && hits == 0) _treeFallProgress[tile] = fall;
+            }
         _droppedItems.Clear();
         if (d.DroppedItems is not null)
             foreach (var stack in d.DroppedItems)
@@ -715,8 +1041,14 @@ public partial class FactorySimulation : Node
                 _train.Active = false;
         } else _train.Active=false;
         _enemySpawnTimer = double.IsFinite(d.EnemySpawnTimer) ? Math.Clamp(d.EnemySpawnTimer, 0, 100000) : 0;
+        _rocketLaunchActive = d.RocketLaunchActive && double.IsFinite(d.RocketLaunchProgress) && d.RocketLaunchProgress >= 0 && d.RocketLaunchProgress < RocketLaunchDurationSeconds;
+        _rocketLaunchProgress = _rocketLaunchActive ? Math.Clamp(d.RocketLaunchProgress, 0, RocketLaunchDurationSeconds - 0.01) : 0;
+        _rocketLaunchTile = new Vector2I(d.RocketLaunchX, d.RocketLaunchY);
+        _rocketsLaunched = Math.Clamp(d.RocketsLaunched, 0, 1000000);
+        if (_rocketLaunchActive && (!_buildings.TryGetValue(_rocketLaunchTile, out var silo) || silo.Type != BuildingType.RocketSilo)) _rocketLaunchActive = false;
         WorldGenerator.SetSeed(d.WorldSeed);
         Status = "Factory loaded";
+        TerrainChanged?.Invoke();
         StateChanged?.Invoke();
         return true;
     }

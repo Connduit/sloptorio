@@ -13,6 +13,9 @@ public partial class Main : Node2D
     private FactorySimulation _factory = null!;
     private PlayerCharacter _player = null!;
     private Label _status = null!;
+    private Button _axeButton = null!;
+    private Button _pickaxeButton = null!;
+    private HandTool _activeTool = HandTool.Pickaxe;
     private PanelContainer _toastPanel = null!;
     private Label _toastLabel = null!;
     private float _toastRemaining;
@@ -33,6 +36,7 @@ public partial class Main : Node2D
     {
         _world = new WorldRenderer { Name = "WorldRenderer" }; AddChild(_world);
         _factory = new FactorySimulation { Name = "FactorySimulation" }; AddChild(_factory);
+        _world.Bind(_factory);
         _factoryRenderer = new FactoryRenderer { Name = "FactoryRenderer" }; AddChild(_factoryRenderer); _factoryRenderer.Bind(_factory);
         // Find a guaranteed dry starting tile. The origin can fall in an ocean
         // depending on the world seed, so never assume (0, 0) is walkable.
@@ -48,7 +52,9 @@ public partial class Main : Node2D
         _player.AddChild(_camera); _camera.MakeCurrent();
         BuildInterface();
         _factory.StateChanged += RefreshOpenMenu;
+        _factory.RocketLaunched += OnRocketLaunched;
         UpdateStatus();
+        ShowToast("Axe (X): chop trees. Pickaxe (V): mine stone, iron and coal.", 6f);
     }
 
     private void BuildInterface()
@@ -71,7 +77,7 @@ public partial class Main : Node2D
             OffsetLeft = -326,
             OffsetRight = -14,
             OffsetTop = 14,
-            OffsetBottom = 62,
+            OffsetBottom = 78,
             MouseFilter = Control.MouseFilterEnum.Ignore
         };
         _toastPanel.AddThemeStyleboxOverride("panel", PanelStyle("#18252be8", "#78918a", 10));
@@ -87,6 +93,11 @@ public partial class Main : Node2D
         dockRow.AddChild(UiButton("INVENTORY", () => OpenMenu("inventory")));
         dockRow.AddChild(UiButton("RESEARCH", () => OpenMenu("research")));
         dockRow.AddChild(UiButton("CRAFT", () => OpenMenu("craft")));
+        _axeButton = UiButton("AXE  X", () => SelectTool(HandTool.Axe), false);
+        dockRow.AddChild(_axeButton);
+        _pickaxeButton = UiButton("PICKAXE  V", () => SelectTool(HandTool.Pickaxe), true);
+        dockRow.AddChild(_pickaxeButton);
+        UpdateToolButtons();
         dockRow.AddChild(UiButton("ROTATE  R", () => _factory.RotatePreview()));
         dockRow.AddChild(UiButton("INSPECT  E", () => { _placing = false; _factory.ClearPreview(); ShowToast("Inspect mode"); }));
         dockRow.AddChild(UiButton("CLOSE  Esc", () => CloseMenu()));
@@ -133,7 +144,7 @@ public partial class Main : Node2D
         _openMenu = menu; _popup.Visible = true; _placing = false; _factory.ClearPreview(); PopulateMenu();
     }
     private void CloseMenu() { _openMenu = ""; if (_popup != null) _popup.Visible = false; }
-    private void RefreshOpenMenu() { if (_popup != null && _popup.Visible && (_openMenu == "inventory" || _openMenu == "research" || _openMenu == "craft")) PopulateMenu(); UpdateStatus(); }
+    private void RefreshOpenMenu() { if (_popup != null && _popup.Visible && (_openMenu == "build" || _openMenu == "inventory" || _openMenu == "research" || _openMenu == "craft" || _openMenu == "victory")) PopulateMenu(); UpdateStatus(); }
 
     private void PopulateMenu()
     {
@@ -145,15 +156,17 @@ public partial class Main : Node2D
             "inventory" => "INVENTORY",
             "research" => "RESEARCH",
             "craft" => "HAND CRAFTING",
+            "victory" => "MISSION COMPLETE",
             _ => ""
         };
         _popupContent.AddChild(UiLabel(heading, 19, "#f0d27f"));
         _popupContent.AddChild(UiLabel(_openMenu switch
         {
             "build" => "Choose a machine to place in the world.",
-            "inventory" => "Items carried by your engineer.",
+            "inventory" => "Materials gathered by your engineer. Your hand tools are always available.",
             "research" => "Technology progress and unlocked capabilities.",
             "craft" => "Recipes you can produce from your inventory.",
+            "victory" => "Your first rocket has reached orbit. Foundry continues in the space age.",
             _ => _factory.Status
         }, 12, "#aebfb7"));
         _popupContent.AddChild(new HSeparator());
@@ -194,7 +207,17 @@ public partial class Main : Node2D
                 content.AddChild(UiLabel(count.ToString(), 16, "#f0d27f"));
                 grid.AddChild(slot);
             }
-            if (used == 0) _popupContent.AddChild(UiLabel("Your inventory is empty. Collect items from the ground or machine outputs.", 13, "#b8c8bf"));
+            if (used == 0)
+            {
+                var startCard = new PanelContainer();
+                startCard.AddThemeStyleboxOverride("panel", PanelStyle("#26383b", "#647d70", 8));
+                _popupContent.AddChild(startCard);
+                var startInfo = new VBoxContainer(); startInfo.AddThemeConstantOverride("separation", 5); startCard.AddChild(startInfo);
+                startInfo.AddChild(UiLabel("YOUR STARTING TOOLS", 12, "#f0d27f"));
+                startInfo.AddChild(UiLabel("AXE  ·  press X, then click a tree to collect wood", 11, "#dce7df"));
+                startInfo.AddChild(UiLabel("PICKAXE  ·  press V, then click stone, iron or coal", 11, "#dce7df"));
+                startInfo.AddChild(UiLabel("First goal: gather 5 stone and build a furnace. Chop trees for wood fuel, mine iron ore, smelt plates, craft gears, then build your first miner.", 11, "#aebfb7"));
+            }
             _popupContent.AddChild(UiLabel("Q drops 10 items from the first available stack at your feet.", 11, "#8fa49a"));
         }
         else if (_openMenu == "research")
@@ -205,13 +228,16 @@ public partial class Main : Node2D
             summaryContent.AddChild(UiLabel($"Research points  {_factory.ResearchPoints} / 5", 12, "#dce7df"));
             var bar = new ProgressBar { MinValue = 0, MaxValue = 5, Value = _factory.ResearchPoints, ShowPercentage = false, CustomMinimumSize = new Vector2(340, 15), SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
             summaryContent.AddChild(bar);
-            summaryContent.AddChild(UiLabel("Build a lab and supply science packs to advance research.", 11, "#aebfb7"));
+            summaryContent.AddChild(UiLabel(_factory.ResearchLevel >= 4
+                ? "Tier 5 requires space science. Launch a rocket, collect the science packs beside the silo, then supply them to a lab."
+                : "Build a lab and supply science packs to advance research. Tier 5 requires space science from a rocket launch.", 11, "#aebfb7"));
             string[] tiers =
             {
                 "Basic automation · Splitters and solar power",
                 "Chemical processing · Underground belts and oil refinery",
                 "Advanced manufacturing · Engines, batteries, processing units, railways and defenses",
-                "Rocket engineering · Rocket parts and launch systems"
+                "Rocket engineering · Low-density structures, rocket fuel, satellites and rocket silos",
+                "Space industry · Uranium fuel, nuclear reactors and production beacons"
             };
             for (int i = 0; i < tiers.Length; i++)
             {
@@ -222,6 +248,7 @@ public partial class Main : Node2D
                 var detail = UiLabel(tiers[i], 12, "#dce7df"); detail.AutowrapMode = TextServer.AutowrapMode.WordSmart; row.AddChild(detail);
             }
             _popupContent.AddChild(UiLabel($"Lifetime items produced: {_factory.TotalItemsProduced}", 11, "#8fa49a"));
+            _popupContent.AddChild(UiLabel($"Rockets launched: {_factory.RocketsLaunched}", 11, "#8fa49a"));
         }
         else if (_openMenu == "craft")
         {
@@ -238,14 +265,39 @@ public partial class Main : Node2D
             }
             _popupContent.AddChild(UiLabel("Machines can craft automatically when supplied with ingredients and power.", 11, "#8fa49a"));
         }
+        else if (_openMenu == "victory")
+        {
+            var panel = new PanelContainer();
+            panel.AddThemeStyleboxOverride("panel", PanelStyle("#203b32", "#75b88d", 10));
+            _popupContent.AddChild(panel);
+            var body = new VBoxContainer(); body.AddThemeConstantOverride("separation", 7); panel.AddChild(body);
+            body.AddChild(UiLabel(_factory.RocketsLaunched == 1 ? "FIRST ROCKET LAUNCHED" : "ROCKET LAUNCH COMPLETE", 16, "#a6e0b4"));
+            body.AddChild(UiLabel(_factory.RocketsLaunched == 1
+                ? "Mission complete. You have established the first link between your factory and space."
+                : "Another payload has reached orbit. Your space program is continuing.", 12, "#e1ebe3"));
+            body.AddChild(UiLabel($"Total launches: {_factory.RocketsLaunched}", 12, "#f0d27f"));
+            body.AddChild(UiLabel("A launch delivered 10 Space Science beside the silo. Pick it up, load it into a lab, and research tier 5 to unlock uranium power and beacons.", 11, "#b8c9c0"));
+            var research = UiButton("OPEN RESEARCH", () => OpenMenu("research"), true);
+            research.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+            body.AddChild(research);
+            var resume = UiButton("CONTINUE FACTORY", CloseMenu);
+            resume.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+            _popupContent.AddChild(resume);
+            _popupContent.AddChild(UiLabel("You can keep expanding and launch additional rockets for more space science.", 11, "#8fa49a"));
+        }
     }
 
-    private static string CostText(BuildingDefinition d)
+    private static string CostText(BuildingDefinition d) => FactorySimulation.BuildingCostDescription(d);
+
+    private void OnRocketLaunched()
     {
-        var parts = new System.Collections.Generic.List<string>();
-        if (d.IronPlateCost > 0) parts.Add($"{d.IronPlateCost} iron"); if (d.StoneCost > 0) parts.Add($"{d.StoneCost} stone");
-        if (d.GearCost > 0) parts.Add($"{d.GearCost} gears"); if (d.CoalCost > 0) parts.Add($"{d.CoalCost} coal");
-        return parts.Count == 0 ? "Free" : string.Join(" · ", parts);
+        _openMenu = "victory";
+        _popup.Visible = true;
+        _placing = false;
+        // ClearPreview raises StateChanged, which refreshes the visible
+        // victory panel through the normal menu refresh path.
+        _factory.ClearPreview();
+        ShowToast(_factory.Status, 6f);
     }
 
     public override void _Process(double delta)
@@ -311,7 +363,7 @@ public partial class Main : Node2D
     private static bool IsWalkableTile(Vector2I tile)
     {
         var (terrain, _) = WorldGenerator.GetTile(tile.X, tile.Y);
-        return terrain != TerrainType.Water;
+        return terrain != TerrainType.Water && !WorldGenerator.HasTreeAt(tile.X, tile.Y);
     }
 
     private void TryMoveAxis(Vector2 movement)
@@ -333,7 +385,7 @@ public partial class Main : Node2D
         {
             Vector2I tile = WorldRenderer.WorldToTile(sample);
             var (terrain, _) = WorldGenerator.GetTile(tile.X, tile.Y);
-            if (terrain == TerrainType.Water) return;
+            if (terrain == TerrainType.Water || _factory.IsTreePresent(tile)) return;
             // Most factory machines are walk-through, like in Factorio. Only
             // definitions explicitly marked as solid should block the engineer.
             if (_factory.Buildings.TryGetValue(tile, out BuildingState? building) &&
@@ -345,16 +397,41 @@ public partial class Main : Node2D
     private void UpdateStatus()
     {
         if (_status == null) return;
-        _status.Text = $"{_factory.BuildingCount} buildings  ·  T{_factory.ResearchLevel}  ·  Power {_factory.PowerConsumed}/{_factory.PowerGenerated}  ·  Enemies {_factory.Enemies.Count}  ·  Iron {_factory.Count(ItemType.IronPlate)}";
+        string era = _factory.VictoryAchieved ? $"Space age · {_factory.RocketsLaunched} launches" : $"T{_factory.ResearchLevel}";
+        _status.Text = $"{_factory.BuildingCount} buildings  ·  {era}  ·  Power {_factory.PowerConsumed}/{_factory.PowerGenerated}  ·  Enemies {_factory.Enemies.Count}";
     }
-    private void ShowToast(string message)
+    private void ShowToast(string message, float duration = 2.8f)
     {
         if (_toastPanel == null || _toastLabel == null || string.IsNullOrWhiteSpace(message))
             return;
 
         _toastLabel.Text = message;
         _toastPanel.Visible = true;
-        _toastRemaining = 2.8f;
+        _toastRemaining = duration;
+    }
+
+    private void SelectTool(HandTool tool)
+    {
+        _activeTool = tool;
+        _placing = false;
+        _factory.ClearPreview();
+        UpdateToolButtons();
+        ShowToast(tool == HandTool.Axe ? "Axe selected · click a nearby tree to chop wood" : "Pickaxe selected · click a nearby ore or stone deposit to mine");
+    }
+
+    private void UpdateToolButtons()
+    {
+        if (_axeButton is null || _pickaxeButton is null) return;
+        bool axeSelected = _activeTool == HandTool.Axe;
+        UpdateToolButtonStyle(_axeButton, axeSelected);
+        UpdateToolButtonStyle(_pickaxeButton, !axeSelected);
+    }
+
+    private static void UpdateToolButtonStyle(Button button, bool selected)
+    {
+        button.AddThemeColorOverride("font_color", selected ? new Color("#172329") : new Color("#e3ebe6"));
+        button.AddThemeStyleboxOverride("normal", PanelStyle(selected ? "#e0bd62" : "#2b3d42", selected ? "#f2d98d" : "#60766f", 8));
+        button.AddThemeStyleboxOverride("hover", PanelStyle(selected ? "#f0d17b" : "#3b5358", "#d8bd79", 8));
     }
 
     // Keyboard shortcuts are handled in _Input rather than _UnhandledInput.
@@ -371,8 +448,12 @@ public partial class Main : Node2D
         switch (key)
         {
             case Key.Escape:
+                // Escape always leaves placement mode. Do not keep the last
+                // selected building armed after the build menu is dismissed.
                 CloseMenu();
-                _placing = true;
+                _placing = false;
+                _factory.ClearPreview();
+                ShowToast("Build mode cancelled · Inspect mode");
                 break;
             case Key.R:
                 _factory.RotatePreview();
@@ -403,6 +484,12 @@ public partial class Main : Node2D
                 break;
             case Key.C:
                 OpenMenu("craft");
+                break;
+            case Key.X:
+                SelectTool(HandTool.Axe);
+                break;
+            case Key.V:
+                SelectTool(HandTool.Pickaxe);
                 break;
             default:
                 int shortcut = key switch
@@ -453,7 +540,7 @@ public partial class Main : Node2D
         Vector2 tileCenter = new((tile.X + 0.5f) * WorldRenderer.TileSize, (tile.Y + 0.5f) * WorldRenderer.TileSize);
         if (_player.Position.DistanceTo(tileCenter) > BuildRange) { ShowToast("Too far away — move closer."); return; }
         if (!place) { _factory.Remove(tile); return; }
-        if (_placing) _factory.Place(tile, _selected); else _factory.Interact(tile);
+        if (_placing) _factory.Place(tile, _selected); else _factory.Interact(tile, _activeTool);
         ShowToast(_factory.Status);
     }
     private void Select(BuildingType type) { _selected = type; _placing = true; _factory.SetPreview(_lastHoveredTile, _selected); ShowToast($"Selected {BuildingCatalog.Get(type).DisplayName}"); }

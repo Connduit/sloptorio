@@ -50,7 +50,8 @@ dotnet build && godot-mono --path .
 
 ## Controls
 - WASD / arrow keys: move the engineer.
-- Left click: place selected building or interact, depending on mode.
+- X: select axe; V: select pickaxe.
+- Left click: gather a nearby tree/resource with the selected tool, place selected building or interact, depending on mode.
 - R: rotate selected building.
 - E: inspect/interact mode.
 - Q: drop an item stack.
@@ -85,3 +86,37 @@ This is the first playable implementation of Part 3. Rail routing uses a basic s
 
 
 **Build requirement:** Godot 4.8 .NET uses .NET 10. Install the .NET 10 SDK before running `dotnet build`.
+
+
+## New-game gathering start
+
+A new game starts with an empty material inventory. The engineer has a permanent axe and pickaxe, selected with the HUD buttons or **X** (axe) and **V** (pickaxe). Click a nearby tree with the axe to gather wood; click a nearby iron, copper, coal or stone deposit with the pickaxe to mine it by hand. Oil must be extracted with a pump. Trees block walking and construction until chopped.
+
+Suggested first steps: mine 5 stone, build the stone-cost furnace, mine iron ore, fuel the furnace with wood or coal, smelt iron plates, hand-craft gears, then build a miner over a resource patch. Trees and manual gathering progress are saved.
+
+
+## Part 4 — Rocket victory and late-game systems
+
+### Milestone 14: Rocket production and victory
+- Tier 4 adds hand-craftable low-density structures and rocket fuel, machine-only rocket parts, and a satellite recipe.
+- Rocket parts are produced from 3 low-density structures, 3 rocket fuel and 3 processing units per part (9 total machine input items, within the 16-item machine input capacity).
+- The rocket silo requires 100 rocket parts and 1 satellite in the engineer's inventory. Interacting with a loaded silo begins an 18-second launch sequence.
+- The rocket visibly ignites, rises from the silo and leaves a progress indicator. The silo cannot be dismantled mid-launch; launch progress is saved.
+- Completing the first launch triggers the mission-complete panel and drops 10 Space Science beside the silo. Further launches produce additional Space Science.
+
+### Milestone 15: Late-game content
+- Launching a rocket opens the Space Age progression path. Tier 5 research requires Space Science in a lab (ordinary science packs advance tiers 1–4).
+- Rare uranium patches are generated in the world and can be manually mined or extracted by miners.
+- Tier 5 unlocks uranium fuel cells, nuclear reactors and beacons.
+- Nuclear reactors consume one uranium fuel cell every 45 seconds and supply up to 100 power units per simulation tick to their connected electrical network.
+- Powered beacons consume electrical power and increase the production speed of nearby miners, furnaces, assemblers, refineries and chemical plants by 50% within a six-tile radius.
+- Research, rocket launch progress, launch count, uranium depletion, and tree felling state are saved.
+
+## Tree chopping animations
+- Trees visibly shrink after each axe strike, briefly flash with impact splinters, and pivot/fall over 0.85 seconds after the final hit.
+- Chopped trees leave a stump, which can be built over. A tree remains an obstacle while it is falling.
+
+## Runtime requirements
+- Godot 4.8 .NET and the .NET 10 SDK are required.
+- Build and launch from the project root with `dotnet build && godot-mono --path .`.
+- A Godot runtime is not available in the authoring environment, so this archive was checked statically and for ZIP integrity but was not compiled or played here.

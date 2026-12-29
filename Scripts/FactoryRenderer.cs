@@ -7,6 +7,7 @@ public partial class FactoryRenderer : Node2D
 {
     private FactorySimulation? _simulation;
     private static readonly Vector2[] Directions = { new(0, -1), new(1, 0), new(0, 1), new(-1, 0) };
+    private float _rocketAnimationTime;
 
     public void Bind(FactorySimulation simulation)
     {
@@ -22,6 +23,15 @@ public partial class FactoryRenderer : Node2D
     }
 
     private void OnStateChanged() => QueueRedraw();
+
+    public override void _Process(double delta)
+    {
+        if (_simulation?.RocketLaunchActive == true)
+        {
+            _rocketAnimationTime += (float)delta;
+            QueueRedraw();
+        }
+    }
 
     public override void _Draw()
     {
@@ -117,6 +127,7 @@ public partial class FactoryRenderer : Node2D
                 DrawString(ThemeDB.FallbackFont, p + new Vector2(5, 9), $"F{b.Fuel}", HorizontalAlignment.Left, -1, 8, Colors.White);
             }
         }
+        if (_simulation.RocketLaunchActive) DrawRocketLaunch();
         if (_simulation.HasPreview)
         {
             Vector2I tile = _simulation.PreviewTile;
@@ -127,6 +138,48 @@ public partial class FactoryRenderer : Node2D
         }
     }
 
+
+    private void DrawRocketLaunch()
+    {
+        Vector2 tile = new(_simulation!.RocketLaunchTile.X * WorldRenderer.TileSize,
+            _simulation.RocketLaunchTile.Y * WorldRenderer.TileSize);
+        float progress = (float)_simulation.RocketLaunchProgressRatio;
+        float ascent = Mathf.Clamp((progress - 0.36f) / 0.64f, 0f, 1f);
+        float rise = ascent * 210f;
+        float flicker = Mathf.Sin(_rocketAnimationTime * 24f) * 2.5f;
+        Vector2 basePoint = tile + new Vector2(16, 5 - rise);
+
+        // Animated exhaust remains visible during the ignition phase and grows
+        // as the rocket lifts away from the silo.
+        DrawColoredPolygon(new Vector2[]
+        {
+            basePoint + new Vector2(-5, 17), basePoint + new Vector2(5, 17),
+            basePoint + new Vector2(3 + flicker, 31 + 18 * (1 - ascent)),
+            basePoint + new Vector2(-3 - flicker, 31 + 18 * (1 - ascent))
+        }, new Color("#ef873d"));
+        DrawColoredPolygon(new Vector2[]
+        {
+            basePoint + new Vector2(-2, 18), basePoint + new Vector2(2, 18),
+            basePoint + new Vector2(flicker * 0.35f, 30 + 13 * (1 - ascent))
+        }, new Color("#ffe7a0"));
+
+        DrawRect(new Rect2(basePoint + new Vector2(-5, -1), new Vector2(10, 20)), new Color("#d5dce0"));
+        DrawColoredPolygon(new Vector2[]
+        {
+            basePoint + new Vector2(-5, 0), basePoint + new Vector2(5, 0), basePoint + new Vector2(0, -12)
+        }, new Color("#e9edf0"));
+        DrawColoredPolygon(new Vector2[]
+        {
+            basePoint + new Vector2(-5, 12), basePoint + new Vector2(-10, 20), basePoint + new Vector2(-5, 18)
+        }, new Color("#b34f3f"));
+        DrawColoredPolygon(new Vector2[]
+        {
+            basePoint + new Vector2(5, 12), basePoint + new Vector2(10, 20), basePoint + new Vector2(5, 18)
+        }, new Color("#b34f3f"));
+        DrawRect(new Rect2(tile + new Vector2(2, -16), new Vector2(28, 4)), new Color("#1e292d"));
+        DrawRect(new Rect2(tile + new Vector2(2, -16), new Vector2(28 * progress, 4)), new Color("#e7c46c"));
+        DrawString(ThemeDB.FallbackFont, tile + new Vector2(1, -20), $"LAUNCH {progress * 100:0}%", HorizontalAlignment.Left, -1, 8, Colors.White);
+    }
 
     private void DrawMiningArea(Vector2I center, bool preview)
     {
@@ -189,6 +242,23 @@ public partial class FactoryRenderer : Node2D
         }
         if (b.Type == BuildingType.FluidTank) DrawCircle(c, 8, new Color("#6da7b5"));
         if (b.Type == BuildingType.OilRefinery) DrawRect(new Rect2(p + new Vector2(7, 7), new Vector2(18, 18)), new Color("#b58a5b"));
+        if (b.Type == BuildingType.RocketSilo)
+        {
+            DrawRect(new Rect2(p + new Vector2(5, 3), new Vector2(22, 26)), new Color("#6d777a"));
+            DrawRect(new Rect2(p + new Vector2(9, 6), new Vector2(14, 20)), new Color("#aab5b8"));
+            DrawLine(p + new Vector2(5, 5), p + new Vector2(27, 5), new Color("#d4b66a"), 2f);
+        }
+        if (b.Type == BuildingType.NuclearReactor)
+        {
+            DrawCircle(c, 9, new Color("#9bba67"));
+            DrawCircle(c, 5, new Color("#334a3a"));
+            if (b.Fuel > 0) DrawCircle(c, 2.5f, new Color("#d8e68b"));
+        }
+        if (b.Type == BuildingType.Beacon)
+        {
+            DrawCircle(c, 8, b.Enabled ? new Color("#b899e0") : new Color("#697078"));
+            DrawCircle(c, 3, new Color("#e4d4f5"));
+        }
         DrawRect(new Rect2(p + new Vector2(3, 3), new Vector2(26, 26)), new Color(0, 0, 0, 0), false, 1);
     }
 }

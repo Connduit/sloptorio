@@ -25,7 +25,13 @@ public partial class FactorySimulation
         {
             enemy.AttackTimer += dt;
             Vector2 pos = new(enemy.X, enemy.Y);
-            BuildingState? target = _buildings.Values.OrderBy(b => pos.DistanceTo(new Vector2(b.X * WorldRenderer.TileSize + 16, b.Y * WorldRenderer.TileSize + 16))).FirstOrDefault();
+            BuildingState? target = _buildings.Values
+                // The active silo is protected during its launch countdown so
+                // an enemy attack cannot consume a payload and invalidate victory.
+                .Where(b => !(_rocketLaunchActive && b.Type == BuildingType.RocketSilo &&
+                    b.X == _rocketLaunchTile.X && b.Y == _rocketLaunchTile.Y))
+                .OrderBy(b => pos.DistanceTo(new Vector2(b.X * WorldRenderer.TileSize + 16, b.Y * WorldRenderer.TileSize + 16)))
+                .FirstOrDefault();
             if (target == null) continue;
             Vector2 targetPos = new(target.X * WorldRenderer.TileSize + 16, target.Y * WorldRenderer.TileSize + 16);
             Vector2 diff = targetPos - pos;

@@ -22,7 +22,12 @@ public static class RecipeCatalog
         new("Battery", new() { [ItemType.CopperPlate] = 1, [ItemType.IronPlate] = 1, [ItemType.Plastic] = 1 }, ItemType.Battery, 1, 3),
         new("Processing unit", new() { [ItemType.AdvancedCircuit] = 2, [ItemType.Circuit] = 5 }, ItemType.ProcessingUnit, 1, 3),
         new("Turret ammunition", new() { [ItemType.IronPlate] = 2 }, ItemType.Ammo, 5, 3),
-        new("Rocket part", new() { [ItemType.SteelPlate] = 1, [ItemType.AdvancedCircuit] = 1, [ItemType.Gear] = 1 }, ItemType.RocketPart, 1, 4)
+        new("Low-density structure", new() { [ItemType.SteelPlate] = 2, [ItemType.CopperPlate] = 2, [ItemType.Plastic] = 2 }, ItemType.LowDensityStructure, 1, 4),
+        new("Rocket fuel", new() { [ItemType.Plastic] = 2, [ItemType.Coal] = 1 }, ItemType.RocketFuel, 1, 4),
+        // Nine total ingredients fit the machine's 16-item input capacity.
+        new("Rocket part", new() { [ItemType.LowDensityStructure] = 3, [ItemType.RocketFuel] = 3, [ItemType.ProcessingUnit] = 3 }, ItemType.RocketPart, 1, 4, false),
+        new("Satellite", new() { [ItemType.ProcessingUnit] = 5, [ItemType.Battery] = 5, [ItemType.Engine] = 5 }, ItemType.Satellite, 1, 4),
+        new("Uranium fuel cell", new() { [ItemType.UraniumOre] = 3, [ItemType.SteelPlate] = 2 }, ItemType.UraniumFuel, 1, 5, false)
     };
 
     public static IReadOnlyList<RecipeDefinition> All => Recipes;

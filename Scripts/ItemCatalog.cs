@@ -30,7 +30,13 @@ public static class ItemCatalog
         [ItemType.Engine] = new(ItemType.Engine, "Engine", new Color("#71828b")),
         [ItemType.Battery] = new(ItemType.Battery, "Battery", new Color("#65a6a0")),
         [ItemType.ProcessingUnit] = new(ItemType.ProcessingUnit, "Processing unit", new Color("#397e78")),
-        [ItemType.Ammo] = new(ItemType.Ammo, "Turret ammunition", new Color("#d4a64f"))
+        [ItemType.Ammo] = new(ItemType.Ammo, "Turret ammunition", new Color("#d4a64f")),
+        [ItemType.LowDensityStructure] = new(ItemType.LowDensityStructure, "Low-density structure", new Color("#c3a879")),
+        [ItemType.RocketFuel] = new(ItemType.RocketFuel, "Rocket fuel", new Color("#e17e45")),
+        [ItemType.Satellite] = new(ItemType.Satellite, "Satellite", new Color("#d8e5ed")),
+        [ItemType.SpaceScience] = new(ItemType.SpaceScience, "Space science", new Color("#8ab7e8")),
+        [ItemType.UraniumOre] = new(ItemType.UraniumOre, "Uranium ore", new Color("#8fb84d")),
+        [ItemType.UraniumFuel] = new(ItemType.UraniumFuel, "Uranium fuel cell", new Color("#a2cf55"))
     };
 
     public static ItemDefinition Get(ItemType type) => Definitions.TryGetValue(type, out var definition)

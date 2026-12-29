@@ -3,7 +3,7 @@ using Godot;
 namespace Foundry;
 
 public enum TerrainType { Grass, DarkGrass, Sand, Water }
-public enum ResourceType { None, Iron, Copper, Coal, Stone, Oil }
+public enum ResourceType { None, Iron, Copper, Coal, Stone, Oil, Uranium }
 
 public static class WorldGenerator
 {
@@ -38,13 +38,35 @@ public static class WorldGenerator
         float coal = Noise(x, y, 0.028f, seed + 300);
         float stone = Noise(x, y, 0.04f, seed + 400);
         float oil = Noise(x, y, 0.018f, seed + 500);
-        ResourceType resource = iron > 0.69f ? ResourceType.Iron
+        float uranium = Noise(x, y, 0.022f, seed + 600);
+        // Uranium is deliberately rarer than the starter deposits and appears
+        // only in small late-game patches.
+        ResourceType resource = uranium > 0.91f ? ResourceType.Uranium
+            : iron > 0.69f ? ResourceType.Iron
             : copper > 0.72f ? ResourceType.Copper
             : coal > 0.74f ? ResourceType.Coal
             : stone > 0.77f ? ResourceType.Stone
             : oil > 0.82f ? ResourceType.Oil
             : ResourceType.None;
         return (terrain, resource);
+    }
+
+    public static bool HasTreeAt(int x, int y)
+    {
+        var (terrain, resource) = GetTile(x, y);
+        return HasTreeAt(x, y, terrain, resource);
+    }
+
+    public static bool HasTreeAt(int x, int y, TerrainType terrain, ResourceType resource)
+    {
+        if (terrain is not (TerrainType.Grass or TerrainType.DarkGrass) || resource != ResourceType.None)
+            return false;
+
+        // Broad forest patches with deterministic per-tile spacing. Trees are
+        // world-seed based, so chunks regenerate identically after loading.
+        float forestDensity = Noise(x, y, 0.016f, Seed + 901);
+        float spacing = Noise(x, y, 0.085f, Seed + 902);
+        return forestDensity > -0.18f && spacing > 0.67f;
     }
 
     private static float Noise(int x, int y, float scale, int seed)

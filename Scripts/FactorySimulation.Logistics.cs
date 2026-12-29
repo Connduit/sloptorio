@@ -182,7 +182,7 @@ public partial class FactorySimulation
                 { target.BeltItem = belt.BeltItem; target.BeltProgress = 0; belt.BeltItem = ItemType.None; belt.BeltProgress = 0; }
                 else if ((target.Type == BuildingType.Assembler || target.Type == BuildingType.AdvancedAssembler) && target.Input < GameConfig.MachineInventoryCapacity)
                 { AddMachineItem(target, belt.BeltItem); belt.BeltItem = ItemType.None; belt.BeltProgress = 0; }
-                else if ((target.Type == BuildingType.Furnace || target.Type == BuildingType.Lab) && target.Input < GameConfig.MachineInventoryCapacity && (target.Input == 0 || target.InputItem == belt.BeltItem) && (target.Type != BuildingType.Lab || belt.BeltItem == ItemType.SciencePack))
+                else if ((target.Type == BuildingType.Furnace || target.Type == BuildingType.Lab) && target.Input < GameConfig.MachineInventoryCapacity && (target.Input == 0 || target.InputItem == belt.BeltItem) && (target.Type != BuildingType.Lab || belt.BeltItem == (_researchLevel >= 4 ? ItemType.SpaceScience : ItemType.SciencePack)))
                 { target.InputItem = belt.BeltItem; target.Input++; belt.BeltItem = ItemType.None; belt.BeltProgress = 0; }
             }
             else if (Add(belt.BeltItem) > 0) { belt.BeltItem = ItemType.None; belt.BeltProgress = 0; }
@@ -204,7 +204,7 @@ public partial class FactorySimulation
             b.Timer=0; Vector2I p=new(b.X,b.Y); Vector2I from=p-_dirs[b.Rotation], to=p+_dirs[b.Rotation];
             if (_buildings.TryGetValue(from, out var src) && (src.Type == BuildingType.Belt || src.Type == BuildingType.FastBelt) && src.BeltItem != ItemType.None &&
                 _buildings.TryGetValue(to, out var dst) && (dst.Type == BuildingType.Furnace || dst.Type == BuildingType.Assembler || dst.Type == BuildingType.AdvancedAssembler || dst.Type == BuildingType.Lab) &&
-                (dst.Type != BuildingType.Lab || src.BeltItem == ItemType.SciencePack) && (b.Type != BuildingType.FilterInserter || b.FilterItem == ItemType.None || b.FilterItem == src.BeltItem) && dst.Input < GameConfig.MachineInventoryCapacity && (dst.Type == BuildingType.Assembler || dst.Type == BuildingType.AdvancedAssembler || dst.Input == 0 || dst.InputItem == src.BeltItem))
+                (dst.Type != BuildingType.Lab || src.BeltItem == (_researchLevel >= 4 ? ItemType.SpaceScience : ItemType.SciencePack)) && (b.Type != BuildingType.FilterInserter || b.FilterItem == ItemType.None || b.FilterItem == src.BeltItem) && dst.Input < GameConfig.MachineInventoryCapacity && (dst.Type == BuildingType.Assembler || dst.Type == BuildingType.AdvancedAssembler || dst.Input == 0 || dst.InputItem == src.BeltItem))
             { if (dst.Type == BuildingType.Assembler || dst.Type == BuildingType.AdvancedAssembler) AddMachineItem(dst, src.BeltItem); else { dst.InputItem = src.BeltItem; dst.Input++; } src.BeltItem = ItemType.None; src.BeltProgress = 0; }
             else if (_buildings.TryGetValue(to, out dst) && dst.Output > 0 && dst.OutputItem != ItemType.None && _buildings.TryGetValue(from, out src) && (src.Type == BuildingType.Belt || src.Type == BuildingType.FastBelt) && src.BeltItem == ItemType.None && (b.Type != BuildingType.FilterInserter || b.FilterItem == ItemType.None || b.FilterItem == dst.OutputItem))
             { src.BeltItem = dst.OutputItem; dst.Output--; }

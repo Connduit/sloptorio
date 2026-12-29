@@ -36,7 +36,7 @@ public partial class FactorySimulation
         Vector2I target = new(building.X, building.Y);
         return _buildings.Values.Where(source =>
         {
-            if (source.Type != BuildingType.BurnerGenerator && source.Type != BuildingType.SolarPanel) return false;
+            if (source.Type != BuildingType.BurnerGenerator && source.Type != BuildingType.SolarPanel && source.Type != BuildingType.NuclearReactor) return false;
             Vector2I p = new(source.X, source.Y);
             return target.DistanceTo(p) <= 6 || poles.Any(pole => pole.DistanceTo(p) <= 6);
         }).ToList();
@@ -95,6 +95,15 @@ public partial class FactorySimulation
             {
                 _powerGenerated += 8;
                 _sourcePowerCapacity[sourcePosition] = 8;
+                continue;
+            }
+            if (b.Type == BuildingType.NuclearReactor)
+            {
+                if (b.Fuel > 0)
+                {
+                    _powerGenerated += 100;
+                    _sourcePowerCapacity[sourcePosition] = 100;
+                }
                 continue;
             }
             if (b.Type != BuildingType.BurnerGenerator) continue;

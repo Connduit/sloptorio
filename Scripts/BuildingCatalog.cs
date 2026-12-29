@@ -7,7 +7,8 @@ namespace Foundry;
 public sealed record BuildingDefinition(
     BuildingType Type, string DisplayName, Color Color, bool RequiresOre = false,
     bool RequiresWater = false, int RequiredResearchTier = 0, int IronPlateCost = 0, int StoneCost = 0, int GearCost = 0, int CoalCost = 0,
-    bool BlocksMovement = false);
+    bool BlocksMovement = false,
+    int SteelPlateCost = 0, int ProcessingUnitCost = 0, int CircuitCost = 0, int BatteryCost = 0);
 
 public static class BuildingCatalog
 {
@@ -39,7 +40,9 @@ public static class BuildingCatalog
         [BuildingType.FilterInserter] = new(BuildingType.FilterInserter, "Filter Inserter", new Color("#b28a42"), RequiredResearchTier: 1, IronPlateCost: 3, GearCost: 1),
         [BuildingType.Rail] = new(BuildingType.Rail, "Rail", new Color("#59636a"), RequiredResearchTier: 3, IronPlateCost: 2, StoneCost: 1),
         [BuildingType.Wall] = new(BuildingType.Wall, "Wall", new Color("#777d80"), RequiredResearchTier: 3, StoneCost: 4, BlocksMovement: true),
-        [BuildingType.AdvancedAssembler] = new(BuildingType.AdvancedAssembler, "Advanced assembler", new Color("#477f86"), RequiredResearchTier: 3, IronPlateCost: 16, GearCost: 8)
+        [BuildingType.AdvancedAssembler] = new(BuildingType.AdvancedAssembler, "Advanced assembler", new Color("#477f86"), RequiredResearchTier: 3, IronPlateCost: 16, GearCost: 8),
+        [BuildingType.NuclearReactor] = new(BuildingType.NuclearReactor, "Nuclear reactor", new Color("#4e8861"), RequiredResearchTier: 5, SteelPlateCost: 40, ProcessingUnitCost: 10, GearCost: 10),
+        [BuildingType.Beacon] = new(BuildingType.Beacon, "Beacon", new Color("#8c6caf"), RequiredResearchTier: 5, SteelPlateCost: 12, ProcessingUnitCost: 8, CircuitCost: 10, BatteryCost: 4)
     };
 
     public static BuildingDefinition Get(BuildingType type) => Definitions[type];
