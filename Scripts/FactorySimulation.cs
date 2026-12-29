@@ -573,6 +573,59 @@ public partial class FactorySimulation : Node
     public void RotatePreview()=>_rotation=(_rotation+1)%4;
     public BuildingType? BuildingAt(Vector2I p)=>_buildings.TryGetValue(p,out var b)?b.Type:null;
 
+    public bool LoadFurnaceInput(Vector2I tile, ItemType item, int amount)
+    {
+        if (!_buildings.TryGetValue(tile, out var b) || b.Type != BuildingType.Furnace || amount <= 0 ||
+            (item != ItemType.IronOre && item != ItemType.CopperOre && item != ItemType.IronPlate)) return false;
+        int room = GameConfig.MachineInventoryCapacity - b.Input;
+        int load = Math.Min(Math.Min(amount, room), Count(item));
+        if (load <= 0 || (b.Input > 0 && b.InputItem != item))
+        { Status = b.Input > 0 && b.InputItem != item ? "Empty the furnace input before changing material" : "No room or not enough material"; return false; }
+        Take(item, load); b.InputItem = item; b.Input += load;
+        Status = $"Loaded {load} {ItemCatalog.Get(item).DisplayName}";
+        StateChanged?.Invoke(); return true;
+    }
+
+    public bool LoadFurnaceFuel(Vector2I tile, ItemType item, int amount)
+    {
+        if (!_buildings.TryGetValue(tile, out var b) || b.Type != BuildingType.Furnace || amount <= 0 ||
+            (item != ItemType.Coal && item != ItemType.Wood && item != ItemType.RocketFuel)) return false;
+        int room = GameConfig.MachineInventoryCapacity - b.Fuel;
+        int load = Math.Min(Math.Min(amount, room), Count(item));
+        if (load <= 0 || (b.Fuel > 0 && b.FuelItem != item))
+        { Status = b.Fuel > 0 && b.FuelItem != item ? "Empty the fuel slot before changing fuel type" : "No room or not enough fuel"; return false; }
+        Take(item, load); b.FuelItem = item; b.Fuel += load;
+        Status = $"Loaded {load} {ItemCatalog.Get(item).DisplayName} as fuel";
+        StateChanged?.Invoke(); return true;
+    }
+
+    public bool CollectFurnaceOutput(Vector2I tile)
+    {
+        if (!_buildings.TryGetValue(tile, out var b) || b.Type != BuildingType.Furnace || b.Output <= 0 || b.OutputItem == ItemType.None) return false;
+        int collected = Add(b.OutputItem, b.Output);
+        if (collected <= 0) { Status = "Inventory full"; return false; }
+        b.Output -= collected; Status = $"Collected {collected} {ItemCatalog.Get(b.OutputItem).DisplayName}";
+        StateChanged?.Invoke(); return true;
+    }
+
+    public bool RemoveFurnaceInput(Vector2I tile)
+    {
+        if (!_buildings.TryGetValue(tile, out var b) || b.Type != BuildingType.Furnace || b.Input <= 0 || b.InputItem == ItemType.None) return false;
+        int moved = Add(b.InputItem, b.Input);
+        if (moved <= 0) { Status = "Inventory full"; return false; }
+        b.Input -= moved; if (b.Input == 0) b.InputItem = ItemType.None;
+        Status = $"Returned {moved} input items"; StateChanged?.Invoke(); return true;
+    }
+
+    public bool RemoveFurnaceFuel(Vector2I tile)
+    {
+        if (!_buildings.TryGetValue(tile, out var b) || b.Type != BuildingType.Furnace || b.Fuel <= 0 || b.FuelItem == ItemType.None) return false;
+        int moved = Add(b.FuelItem, b.Fuel);
+        if (moved <= 0) { Status = "Inventory full"; return false; }
+        b.Fuel -= moved; if (b.Fuel == 0) b.FuelItem = ItemType.None;
+        Status = $"Returned {moved} fuel items"; StateChanged?.Invoke(); return true;
+    }
+
     private ItemType SelectNextAssemblerIngredient(BuildingState building)
     {
         // Prefer ingredients that complete a recipe already supportable by the

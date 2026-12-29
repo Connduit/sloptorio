@@ -22,6 +22,7 @@ public partial class Main : Node2D
     private Control _popup = null!;
     private VBoxContainer _popupContent = null!;
     private string _openMenu = "";
+    private Vector2I _furnaceMenuTile;
     private BuildingType _selected = BuildingType.Miner;
     private bool _placing = false;
     private bool _rightDragging;
@@ -141,10 +142,13 @@ public partial class Main : Node2D
     private void OpenMenu(string menu)
     {
         if (_openMenu == menu) { CloseMenu(); return; }
-        _openMenu = menu; _popup.Visible = true; _placing = false; _factory.ClearPreview(); PopulateMenu();
+        _openMenu = menu; _popup.Visible = true; _placing = false; _factory.ClearPreview();
+        _popup.CustomMinimumSize = menu == "furnace" ? new Vector2(900, 560) : new Vector2(430, 500);
+        _popup.Size = _popup.CustomMinimumSize;
+        PopulateMenu();
     }
     private void CloseMenu() { _openMenu = ""; if (_popup != null) _popup.Visible = false; }
-    private void RefreshOpenMenu() { if (_popup != null && _popup.Visible && (_openMenu == "build" || _openMenu == "inventory" || _openMenu == "research" || _openMenu == "craft" || _openMenu == "victory")) PopulateMenu(); UpdateStatus(); }
+    private void RefreshOpenMenu() { if (_popup != null && _popup.Visible && (_openMenu == "build" || _openMenu == "inventory" || _openMenu == "research" || _openMenu == "craft" || _openMenu == "victory" || _openMenu == "furnace")) PopulateMenu(); UpdateStatus(); }
 
     private void PopulateMenu()
     {
@@ -157,6 +161,7 @@ public partial class Main : Node2D
             "research" => "RESEARCH",
             "craft" => "HAND CRAFTING",
             "victory" => "MISSION COMPLETE",
+            "furnace" => "FURNACE",
             _ => ""
         };
         _popupContent.AddChild(UiLabel(heading, 19, "#f0d27f"));
@@ -167,6 +172,7 @@ public partial class Main : Node2D
             "research" => "Technology progress and unlocked capabilities.",
             "craft" => "Recipes you can produce from your inventory.",
             "victory" => "Your first rocket has reached orbit. Foundry continues in the space age.",
+            "furnace" => "Choose what to smelt and which fuel to burn. Items are moved from your inventory into the furnace.",
             _ => _factory.Status
         }, 12, "#aebfb7"));
         _popupContent.AddChild(new HSeparator());
@@ -264,6 +270,79 @@ public partial class Main : Node2D
                 craft.CustomMinimumSize = new Vector2(0, 38); craft.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; craft.Disabled = !available; body.AddChild(craft);
             }
             _popupContent.AddChild(UiLabel("Machines can craft automatically when supplied with ingredients and power.", 11, "#8fa49a"));
+        }
+        else if (_openMenu == "furnace")
+        {
+            if (!_factory.Buildings.TryGetValue(_furnaceMenuTile, out var furnace) || furnace.Type != BuildingType.Furnace)
+            {
+                _popupContent.AddChild(UiLabel("This furnace is no longer available.", 12, "#dce7df"));
+                return;
+            }
+
+            // Keep the inventory and furnace controls visible together so items
+            // can be transferred without switching menus.
+            _popup.CustomMinimumSize = new Vector2(900, 560);
+            _popup.Size = new Vector2(900, 560);
+            var columns = new HBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, SizeFlagsVertical = Control.SizeFlags.ExpandFill };
+            columns.AddThemeConstantOverride("separation", 14);
+            _popupContent.AddChild(columns);
+
+            var inventoryPanel = new PanelContainer { CustomMinimumSize = new Vector2(340, 0), SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, SizeFlagsVertical = Control.SizeFlags.ExpandFill };
+            inventoryPanel.AddThemeStyleboxOverride("panel", PanelStyle("#202f34", "#60766f", 9));
+            columns.AddChild(inventoryPanel);
+            var inventoryBody = new VBoxContainer(); inventoryBody.AddThemeConstantOverride("separation", 8); inventoryPanel.AddChild(inventoryBody);
+            inventoryBody.AddChild(UiLabel("INVENTORY", 16, "#f0d27f"));
+            inventoryBody.AddChild(UiLabel("Choose an item, then load it into the furnace.", 11, "#aebfb7"));
+            var inventoryScroll = new ScrollContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
+            inventoryBody.AddChild(inventoryScroll);
+            var inventoryList = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+            inventoryList.AddThemeConstantOverride("separation", 6); inventoryScroll.AddChild(inventoryList);
+            var heldItems = Enum.GetValues<ItemType>().Where(i => i != ItemType.None && _factory.Count(i) > 0).OrderBy(i => i).ToArray();
+            if (heldItems.Length == 0) inventoryList.AddChild(UiLabel("Your inventory is empty.", 12, "#8fa49a"));
+            foreach (ItemType item in heldItems)
+            {
+                int count = _factory.Count(item);
+                var itemCard = new PanelContainer(); itemCard.AddThemeStyleboxOverride("panel", PanelStyle("#26383b", "#536e67", 7)); inventoryList.AddChild(itemCard);
+                var itemBody = new VBoxContainer(); itemBody.AddThemeConstantOverride("separation", 4); itemCard.AddChild(itemBody);
+                itemBody.AddChild(UiLabel($"{ItemCatalog.Get(item).DisplayName}  ×{count}", 12, "#dce7df"));
+                var actions = new HBoxContainer(); actions.AddThemeConstantOverride("separation", 5); itemBody.AddChild(actions);
+                bool raw = item is ItemType.IronOre or ItemType.CopperOre or ItemType.IronPlate;
+                bool fuelItem = item is ItemType.Coal or ItemType.Wood or ItemType.RocketFuel;
+                if (raw)
+                {
+                    var loadInput = UiButton("LOAD INPUT", () => _factory.LoadFurnaceInput(_furnaceMenuTile, item, 1));
+                    loadInput.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; actions.AddChild(loadInput);
+                    var loadAllInput = UiButton("LOAD ALL", () => _factory.LoadFurnaceInput(_furnaceMenuTile, item, _factory.Count(item)));
+                    loadAllInput.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; actions.AddChild(loadAllInput);
+                }
+                if (fuelItem)
+                {
+                    var loadFuel = UiButton("LOAD FUEL", () => _factory.LoadFurnaceFuel(_furnaceMenuTile, item, 1));
+                    loadFuel.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; actions.AddChild(loadFuel);
+                    var loadAllFuel = UiButton("LOAD ALL", () => _factory.LoadFurnaceFuel(_furnaceMenuTile, item, _factory.Count(item)));
+                    loadAllFuel.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; actions.AddChild(loadAllFuel);
+                }
+                if (!raw && !fuelItem) itemBody.AddChild(UiLabel("Not accepted by this furnace", 10, "#8fa49a"));
+            }
+
+            var furnacePanel = new PanelContainer { CustomMinimumSize = new Vector2(490, 0), SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, SizeFlagsVertical = Control.SizeFlags.ExpandFill };
+            furnacePanel.AddThemeStyleboxOverride("panel", PanelStyle("#202f34", "#8a7950", 9)); columns.AddChild(furnacePanel);
+            var furnaceBody = new VBoxContainer(); furnaceBody.AddThemeConstantOverride("separation", 8); furnacePanel.AddChild(furnaceBody);
+            furnaceBody.AddChild(UiLabel("FURNACE", 16, "#f0d27f"));
+            furnaceBody.AddChild(UiLabel("Input, fuel and output", 11, "#aebfb7"));
+            var slots = new GridContainer { Columns = 3, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+            slots.AddThemeConstantOverride("h_separation", 8); slots.AddThemeConstantOverride("v_separation", 8); furnaceBody.AddChild(slots);
+            AddFurnaceSlot(slots, "INPUT", furnace.Input <= 0 || furnace.InputItem == ItemType.None ? "Empty" : ItemCatalog.Get(furnace.InputItem).DisplayName, furnace.Input, "#dce7df");
+            AddFurnaceSlot(slots, "FUEL", furnace.Fuel <= 0 || furnace.FuelItem == ItemType.None ? "Empty" : ItemCatalog.Get(furnace.FuelItem).DisplayName, furnace.Fuel, "#e5a45f");
+            AddFurnaceSlot(slots, "OUTPUT", furnace.OutputItem == ItemType.None ? "Empty" : ItemCatalog.Get(furnace.OutputItem).DisplayName, furnace.Output, "#91c9a4");
+
+            var outputButton = UiButton("COLLECT OUTPUT", () => _factory.CollectFurnaceOutput(_furnaceMenuTile));
+            outputButton.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; outputButton.Disabled = furnace.Output <= 0; furnaceBody.AddChild(outputButton);
+            var inputReturn = UiButton("RETURN INPUT TO INVENTORY", () => _factory.RemoveFurnaceInput(_furnaceMenuTile));
+            inputReturn.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; inputReturn.Disabled = furnace.Input <= 0; furnaceBody.AddChild(inputReturn);
+            var fuelReturn = UiButton("RETURN FUEL TO INVENTORY", () => _factory.RemoveFurnaceFuel(_furnaceMenuTile));
+            fuelReturn.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; fuelReturn.Disabled = furnace.Fuel <= 0; furnaceBody.AddChild(fuelReturn);
+            furnaceBody.AddChild(UiLabel("Iron ore → iron plate   ·   Copper ore → copper plate   ·   5 iron plates → steel plate", 10, "#8fa49a"));
         }
         else if (_openMenu == "victory")
         {
@@ -392,6 +471,44 @@ public partial class Main : Node2D
                 BuildingCatalog.Get(building.Type).BlocksMovement) return;
         }
         _player.Position = next;
+    }
+
+    private void AddFurnaceSlot(GridContainer parent, string heading, string itemName, int count, string countColor)
+    {
+        var panel = new PanelContainer { CustomMinimumSize = new Vector2(118, 94), SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        panel.AddThemeStyleboxOverride("panel", PanelStyle("#26383b", "#71867a", 8)); parent.AddChild(panel);
+        var body = new VBoxContainer { Alignment = BoxContainer.AlignmentMode.Center };
+        body.AddThemeConstantOverride("separation", 4); panel.AddChild(body);
+        body.AddChild(UiLabel(heading, 11, "#f0d27f"));
+        var name = UiLabel(itemName, 11, "#dce7df"); name.HorizontalAlignment = HorizontalAlignment.Center; name.AutowrapMode = TextServer.AutowrapMode.WordSmart; body.AddChild(name);
+        var amount = UiLabel(count.ToString(), 17, countColor); amount.HorizontalAlignment = HorizontalAlignment.Center; body.AddChild(amount);
+    }
+
+    private void AddFurnaceInventoryChoices(ItemType[] choices, bool fuel)
+    {
+        var grid = new GridContainer { Columns = 2, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        grid.AddThemeConstantOverride("h_separation", 7); grid.AddThemeConstantOverride("v_separation", 7); _popupContent.AddChild(grid);
+        foreach (ItemType item in choices)
+        {
+            int count = _factory.Count(item);
+            var choice = new VBoxContainer(); choice.AddThemeConstantOverride("separation", 3); grid.AddChild(choice);
+            var one = UiButton($"{ItemCatalog.Get(item).DisplayName}  ×{count}  ·  LOAD 1", () =>
+            {
+                if (fuel) _factory.LoadFurnaceFuel(_furnaceMenuTile, item, 1);
+                else _factory.LoadFurnaceInput(_furnaceMenuTile, item, 1);
+                PopulateMenu();
+            });
+            one.CustomMinimumSize = new Vector2(0, 42); one.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+            one.Disabled = count <= 0; choice.AddChild(one);
+            var all = UiButton("LOAD ALL AVAILABLE", () =>
+            {
+                if (fuel) _factory.LoadFurnaceFuel(_furnaceMenuTile, item, count);
+                else _factory.LoadFurnaceInput(_furnaceMenuTile, item, count);
+                PopulateMenu();
+            });
+            all.CustomMinimumSize = new Vector2(0, 34); all.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+            all.Disabled = count <= 0; choice.AddChild(all);
+        }
     }
 
     private void UpdateStatus()
@@ -540,7 +657,17 @@ public partial class Main : Node2D
         Vector2 tileCenter = new((tile.X + 0.5f) * WorldRenderer.TileSize, (tile.Y + 0.5f) * WorldRenderer.TileSize);
         if (_player.Position.DistanceTo(tileCenter) > BuildRange) { ShowToast("Too far away — move closer."); return; }
         if (!place) { _factory.Remove(tile); return; }
-        if (_placing) _factory.Place(tile, _selected); else _factory.Interact(tile, _activeTool);
+        if (_placing) _factory.Place(tile, _selected);
+        else if (_factory.BuildingAt(tile) == BuildingType.Furnace)
+        {
+            _furnaceMenuTile = tile;
+            _openMenu = "furnace"; _popup.Visible = true;
+            _popup.CustomMinimumSize = new Vector2(900, 560);
+            _popup.Size = _popup.CustomMinimumSize;
+            PopulateMenu();
+            return;
+        }
+        else _factory.Interact(tile, _activeTool);
         ShowToast(_factory.Status);
     }
     private void Select(BuildingType type) { _selected = type; _placing = true; _factory.SetPreview(_lastHoveredTile, _selected); ShowToast($"Selected {BuildingCatalog.Get(type).DisplayName}"); }
